@@ -1,12 +1,12 @@
 {
-  "enabled": {{ dagu_triage_enabled | default(false) | bool | to_json }},
+  "enabled": {{ dagu_triage_enabled | default(true) | bool | to_json }},
   "workspace": {{ workspace | to_json }},
   "dagu_config": {{ dagu_triage_dagu_config | default('/etc/dagu/config.yml') | to_json }},
   "dagu_url": {{ dagu_triage_dagu_url | default('http://127.0.0.1:8080') | to_json }},
   "dagu_public_url": {{ dagu_triage_public_url | default('https://workflows.' ~ workspace ~ '.wyrd.internal') | to_json }},
   "dagu_data_dir": {{ dagu_triage_dagu_data_dir | default('/home/vscode/.local/share/dagu/data') | to_json }},
   "dagu_log_roots": {{ dagu_triage_log_roots | default(['/home/vscode/.local/share/dagu/logs']) | to_json }},
-  "dagu_auth_vault_path": {{ dagu_triage_auth_vault_path | default('kv/workspace/dagu/admin') | to_json }},
+  "dagu_auth_vault_path": {{ dagu_triage_auth_vault_path | default('') | to_json }},
   "t3_project": {{ dagu_triage_project | default('/workflows/local') | to_json }},
   "t3_provider": {{ dagu_triage_provider | default('codex') | to_json }},
   "t3_model": {{ dagu_triage_model | default('gpt-6.1-terra') | to_json }},
@@ -19,6 +19,6 @@
   "ntfy_reminder_interval_sec": {{ dagu_triage_ntfy_reminder_interval_sec | default(21600) | int }},
   "recovery_backoff_base_sec": {{ dagu_triage_recovery_backoff_base_sec | default(60) | int }},
   "recovery_backoff_max_sec": {{ dagu_triage_recovery_backoff_max_sec | default(3600) | int }},
-  "command_timeout_sec": {{ dagu_triage_command_timeout_sec | default(20) | int }},
+  "command_timeout_sec": {{ dagu_triage_command_timeout_sec | default(25) | int }},
   "excluded_dags": {{ dagu_triage_excluded_dags | default(['dagu-triage-recover']) | to_json }}
 }

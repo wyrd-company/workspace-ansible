@@ -23,4 +23,8 @@ queues:
     - name: t3code
       max_concurrency: 1
 
-# TODO: OIDC/Vault
+# Workspaces reach Dagu through internal Caddy/mTLS and local automation
+# reconciles notification routes over loopback; disable builtin login by
+# default. Override with dagu_auth_mode in a fork's vars.yml if needed.
+auth:
+  mode: {{ dagu_auth_mode | default('none') }}

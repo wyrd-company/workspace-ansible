@@ -135,6 +135,22 @@
             rendered_templates.results | selectattr('changed')
             | map(attribute='dest') | select('match', '/etc/caddy/') | list | length > 0
 
+        # Dagu reads /etc/dagu/config.yml only at startup; queued runs execute in detached
+        # subprocesses, so restarting the supervised server does not interrupt ansible-sync.
+        # At container startup dagu is not running yet (it waits for ansible-setup), so check s6-svok.
+        - name: Restart dagu when its server configuration changed
+          ansible.builtin.shell:
+            cmd: |
+              if /command/s6-svok /run/service/dagu; then
+                /command/s6-svc -r /run/service/dagu
+                echo restarted
+              fi
+          register: dagu_restarted
+          changed_when: "'restarted' in (dagu_restarted.stdout | default(''))"
+          when: >-
+            rendered_templates.results | selectattr('changed')
+            | map(attribute='dest') | select('equalto', '/etc/dagu/config.yml') | list | length > 0
+
         # On PATH, so `git automation <cmd>` works; the hooks of the toha templates use it
         - name: Install git-automation
           ansible.builtin.template:
@@ -409,27 +425,27 @@
             mode: '0644'
 
         - name: Ensure managed Dagu recovery directory exists
-          when: dagu_triage_enabled | default(false) | bool
+          when: dagu_triage_enabled | default(true) | bool
           ansible.builtin.file:
             path: /workflows/local/dags/_managed
             state: directory
             mode: '0755'
 
         - name: Deploy scheduled Dagu triage recovery DAG when enabled
-          when: dagu_triage_enabled | default(false) | bool
+          when: dagu_triage_enabled | default(true) | bool
           ansible.builtin.template:
             src: templates/dagu-triage-recover.yml.j2
             dest: /workflows/local/dags/_managed/dagu-triage-recover.yml
             mode: '0644'
 
         - name: Remove scheduled Dagu triage recovery DAG when disabled
-          when: not (dagu_triage_enabled | default(false) | bool)
+          when: not (dagu_triage_enabled | default(true) | bool)
           ansible.builtin.file:
             path: /workflows/local/dags/_managed/dagu-triage-recover.yml
             state: absent
 
         - name: Check whether local T3 Code server is reachable for triage project registration
-          when: dagu_triage_enabled | default(false) | bool
+          when: dagu_triage_enabled | default(true) | bool
           ansible.builtin.command:
             argv:
               - /usr/local/bin/ensure-t3-project
@@ -443,24 +459,43 @@
           changed_when: "'Already a T3 project' not in triage_t3_project.stdout and 'No t3 CLI' not in triage_t3_project.stdout"
           failed_when: false
 
-        - name: Check whether local Dagu server is reachable
+        - name: Wait for restarted local Dagu server to become healthy
+          when: dagu_restarted is defined and (dagu_restarted.changed | default(false))
           ansible.builtin.uri:
             url: "{{ (dagu_triage_dagu_url | default('http://127.0.0.1:8080')) }}/api/v1/health"
             status_code: 200
             timeout: 3
-          register: dagu_health
+          register: dagu_health_restarted
+          retries: 15
+          delay: 1
+          until: (dagu_health_restarted.status | default(0)) == 200
           failed_when: false
 
+        - name: Check whether local Dagu server is reachable
+          when: dagu_restarted is not defined or not (dagu_restarted.changed | default(false))
+          ansible.builtin.uri:
+            url: "{{ (dagu_triage_dagu_url | default('http://127.0.0.1:8080')) }}/api/v1/health"
+            status_code: 200
+            timeout: 3
+          register: dagu_health_check
+          failed_when: false
+
+        - name: Record Dagu reachability status
+          ansible.builtin.set_fact:
+            dagu_reachable: >-
+              {{ ((dagu_health_restarted.status | default(0)) == 200)
+                 or ((dagu_health_check.status | default(0)) == 200) }}
+
         - name: Check for Dagu failure triage provisioning marker when disabled (for rollback)
-          when: not (dagu_triage_enabled | default(false) | bool) and (dagu_health.status | default(0)) == 200
+          when: not (dagu_triage_enabled | default(true) | bool) and dagu_reachable
           ansible.builtin.stat:
             path: "{{ (dagu_triage_state_dir | default('/home/vscode/.local/share/dagu/triage-state')) }}/provisioned.json"
           register: dagu_triage_provisioned_marker
 
         - name: Reconcile Dagu failure triage notification routes
           when: >-
-            (dagu_health.status | default(0)) == 200 and
-            ((dagu_triage_enabled | default(false) | bool) or
+            dagu_reachable and
+            ((dagu_triage_enabled | default(true) | bool) or
              (dagu_triage_provisioned_marker.stat.exists | default(false)))
           ansible.builtin.command:
             argv:

@@ -131,8 +131,10 @@ upstream never commits to; see [docs/fork-overlay.md](docs/fork-overlay.md).
 
 ## Dagu failure triage
 
-The playbook renders `/etc/dagu/triage.json` (from `dagu_triage_*` variables,
-disabled by default until prerequisites are in place), installs
+The playbook configures Dagu with `auth.mode: none` by default (overrideable via
+`dagu_auth_mode`, restarting `/run/service/dagu` when `/etc/dagu/config.yml`
+changes), renders `/etc/dagu/triage.json` (from `dagu_triage_*` variables,
+enabled by default; set `dagu_triage_enabled: false` to roll back), installs
 `/usr/local/bin/dagu-triage-hook` and `/usr/local/bin/dagu-triage-reconcile`,
 creates persistent incident state under `~/.local/share/dagu/triage-state`,
 and (when enabled) deploys a scheduled recovery DAG under

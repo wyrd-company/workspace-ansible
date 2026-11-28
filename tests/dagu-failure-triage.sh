@@ -30,7 +30,7 @@ pass() { checks=$((checks + 1)); echo "ok   $*"; }
 # 1. Template rendering (default + fork overlay override)
 # ---------------------------------------------------------------------------
 mkdir -p "$tmp/play/templates/etc/dagu" "$tmp/etc" "$tmp/out"
-cp "$root/templates/etc/dagu/triage.json.j2" "$tmp/play/templates/etc/dagu/"
+cp "$root/templates/etc/dagu/triage.json.j2" "$root/templates/etc/dagu/config.yml.j2" "$tmp/play/templates/etc/dagu/"
 printf 'workspace: toolchain\nname: Toolchain\norg: wyrd-company\n' >"$tmp/etc/config.yml"
 
 "$(head -1 "$(command -v ansible-playbook)" | sed 's/^#! *//')" -I - "$root/container.yml" "$tmp" <<'PY'
@@ -62,24 +62,31 @@ ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_INVENTORY_UNPARSED_WARNING=False \
     ansible-playbook "$tmp/play/play.yml" >/dev/null
 
 rendered="$tmp/out/etc/dagu/triage.json"
+dagu_cfg="$tmp/out/etc/dagu/config.yml"
 [ -f "$rendered" ] || fail "triage.json was not rendered"
-[ "$(jq -r '.enabled' "$rendered")" = "false" ] || fail "default enabled must be false"
+[ -f "$dagu_cfg" ] || fail "dagu config.yml was not rendered"
+grep -Eq '^[[:space:]]+mode:[[:space:]]*none$' "$dagu_cfg" || fail "default dagu auth.mode must be none"
+[ "$(jq -r '.enabled' "$rendered")" = "true" ] || fail "default enabled must be true"
+[ "$(jq -r '.command_timeout_sec' "$rendered")" = "25" ] || fail "default command_timeout_sec must be 25"
+[ "$(jq -r '.dagu_auth_vault_path' "$rendered")" = "" ] || fail "default dagu_auth_vault_path must be empty"
 [ "$(jq -r '.workspace' "$rendered")" = "toolchain" ] || fail "workspace mismatch"
 [ "$(jq -r '.t3_provider' "$rendered")" = "codex" ] || fail "provider mismatch"
 [ "$(jq -r '.t3_model' "$rendered")" = "gpt-6.1-terra" ] || fail "model mismatch"
 [ "$(jq -r '.t3_options[0]' "$rendered")" = "reasoningEffort=high" ] || fail "reasoning option mismatch"
 [ "$(jq -r '.t3_project' "$rendered")" = "/workflows/local" ] || fail "default project mismatch"
-pass "template default rendering"
+pass "template default rendering (auth.mode: none + triage enabled)"
 
 mkdir -p "$tmp/play/fork"
 cat >"$tmp/play/fork/vars.yml" <<'YAML'
-dagu_triage_enabled: true
+dagu_auth_mode: builtin
+dagu_triage_enabled: false
 dagu_triage_escalation_target: boblangley
 dagu_triage_max_threads_per_hour: 3
 YAML
 ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_INVENTORY_UNPARSED_WARNING=False \
     ansible-playbook "$tmp/play/play.yml" >/dev/null
-[ "$(jq -r '.enabled' "$rendered")" = "true" ] || fail "fork override enabled failed"
+grep -Eq '^[[:space:]]+mode:[[:space:]]*builtin$' "$dagu_cfg" || fail "fork override dagu_auth_mode failed"
+[ "$(jq -r '.enabled' "$rendered")" = "false" ] || fail "fork override enabled failed"
 [ "$(jq -r '.escalation_target' "$rendered")" = "boblangley" ] || fail "fork override escalation_target failed"
 [ "$(jq -r '.max_threads_per_hour' "$rendered")" = "3" ] || fail "fork override max_threads_per_hour failed"
 pass "template fork-overlay overrides"
@@ -305,6 +312,7 @@ play = yaml.safe_load(open(src))[0]
 vscode_block = next(t for t in play["tasks"] if t["name"] == "Apply system-wide configurations as vscode")
 names = {
     "Check whether local Dagu server is reachable",
+    "Record Dagu reachability status",
     "Check for Dagu failure triage provisioning marker when disabled (for rollback)",
     "Reconcile Dagu failure triage notification routes",
 }
