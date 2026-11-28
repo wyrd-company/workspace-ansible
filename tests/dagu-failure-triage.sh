@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Exercises Dagu failure triage configuration rendering and notification
-# reconciliation/auditing against isolated local Dagu 2.27 instances (both
-# auth.mode: none and auth.mode: builtin with credentials from stubbed Wyrwood).
+# Exercises Dagu failure triage configuration rendering, notification
+# reconciliation, secret preservation, silenced-route preservation, coverage
+# auditing, first-boot maintenance, and Ansible disabled-mode gating against
+# isolated local Dagu 2.27 instances (auth.mode: none and auth.mode: builtin).
 #
 # Usage: tests/dagu-failure-triage.sh
 set -euo pipefail
@@ -9,11 +10,14 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 tmp="$(mktemp -d /tmp/agent.XXXXXXXX)"
 pid=""
+wh_pid=""
 cleanup() {
-    if [ -n "$pid" ]; then
-        kill "$pid" 2>/dev/null || true
-        wait "$pid" 2>/dev/null || true
-    fi
+    for p in "${pid:-}" "${wh_pid:-}"; do
+        if [ -n "$p" ]; then
+            kill "$p" 2>/dev/null || true
+            wait "$p" 2>/dev/null || true
+        fi
+    done
     rm -rf "$tmp"
 }
 trap cleanup EXIT
@@ -81,17 +85,19 @@ ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_INVENTORY_UNPARSED_WARNING=False \
 pass "template fork-overlay overrides"
 
 # ---------------------------------------------------------------------------
-# 2. Reconciler + audit against live Dagu 2.27 (auth.mode: none)
+# 2. Reconciler, secret preservation, silenced routes, audit & maintain (auth.mode: none)
 # ---------------------------------------------------------------------------
 reconcile="$root/templates/usr/local/bin/dagu-triage-reconcile"
 chmod +x "$reconcile" "$root/templates/usr/local/bin/dagu-triage-hook"
 
-mkdir -p "$tmp/dagu1/dags" "$tmp/dagu1/home" "$tmp/stubs"
-cat >"$tmp/dagu1/dags/custom-dag.yml" <<'YAML'
+mkdir -p "$tmp/dagu1/dags" "$tmp/dagu1/home" "$tmp/state1" "$tmp/stubs"
+for d in custom-dag silenced-dag narrow-dag; do
+    cat >"$tmp/dagu1/dags/$d.yml" <<'YAML'
 steps:
   - name: hello
     run: echo hi
 YAML
+done
 cat >"$tmp/dagu1/config.yml" <<YAML
 skip_examples: true
 auth:
@@ -100,12 +106,35 @@ paths:
   dags_dir: $tmp/dagu1/dags
 YAML
 
-# Stub notify-send to verify --notify-on-gap fires independently.
+# Local HTTP receiver to verify inline webhook Authorization header survives reconcile unmasked.
+wh_port=$((18400 + RANDOM % 1000))
+python3 - "$wh_port" "$tmp/webhook-received.jsonl" <<'PY' &
+import http.server, json, sys
+port, out_path = int(sys.argv[1]), sys.argv[2]
+class H(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length", "0"))
+        body = self.rfile.read(n).decode("utf-8", errors="replace")
+        with open(out_path, "a") as fh:
+            fh.write(json.dumps({"auth": self.headers.get("Authorization"), "body": body}) + "\n")
+        self.send_response(200); self.end_headers(); self.wfile.write(b"ok")
+    def log_message(self, *args): pass
+http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
+PY
+wh_pid=$!
+
 cat >"$tmp/stubs/notify-send" <<SH
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >>"$tmp/gap-alerts.log"
 SH
 chmod +x "$tmp/stubs/notify-send"
+
+cat >"$tmp/stubs/ensure-t3-project" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"$tmp/ensure-project.log"
+echo "Registered project"
+SH
+chmod +x "$tmp/stubs/ensure-t3-project"
 
 port1=$((18200 + RANDOM % 1000))
 DAGU_COORDINATOR_ENABLED=false DAGU_HOME="$tmp/dagu1/home" \
@@ -116,7 +145,9 @@ for _ in $(seq 1 40); do
     sleep 0.25
 done
 
-# Pre-seed an existing webhook channel, global route, non-inheriting workspace route, and per-DAG override.
+# Pre-seed an existing webhook channel, a DISABLED global route set, a non-inheriting workspace route,
+# an inline webhook with an Authorization secret on custom-dag, a disabled DAG override (silenced-dag),
+# and a narrow-event DAG override (narrow-dag).
 wh_id=$(curl -fsS -X POST "http://127.0.0.1:$port1/api/v1/notification-channels" \
     -H 'Content-Type: application/json' \
     -d '{"name":"existing-webhook","type":"webhook","enabled":true,"webhook":{"url":"https://example.invalid/hook"}}' \
@@ -124,7 +155,7 @@ wh_id=$(curl -fsS -X POST "http://127.0.0.1:$port1/api/v1/notification-channels"
 
 curl -fsS -X PUT "http://127.0.0.1:$port1/api/v1/notification-routes/global" \
     -H 'Content-Type: application/json' \
-    -d "{\"enabled\":true,\"routes\":[{\"id\":\"keep-global\",\"channelId\":\"$wh_id\",\"enabled\":true,\"events\":[\"dag.run.failed\"]}]}" \
+    -d "{\"enabled\":false,\"routes\":[{\"id\":\"keep-global\",\"channelId\":\"$wh_id\",\"enabled\":true,\"events\":[\"dag.run.failed\"]}]}" \
     >/dev/null
 
 curl -fsS -X POST "http://127.0.0.1:$port1/api/v1/workspaces" \
@@ -138,72 +169,105 @@ curl -fsS -X PUT "http://127.0.0.1:$port1/api/v1/notification-routes/workspaces/
 
 curl -fsS -X PUT "http://127.0.0.1:$port1/api/v1/dags/custom-dag/notifications" \
     -H 'Content-Type: application/json' \
-    -d "{\"enabled\":true,\"events\":[\"dag.run.failed\"],\"subscriptions\":[{\"id\":\"keep-dag\",\"channelId\":\"$wh_id\",\"enabled\":true,\"events\":[\"dag.run.failed\"]}]}" \
+    -d "{\"enabled\":true,\"events\":[\"dag.run.failed\"],\"targets\":[{\"id\":\"inline-wh\",\"name\":\"secret-wh\",\"type\":\"webhook\",\"enabled\":true,\"webhook\":{\"url\":\"http://127.0.0.1:$wh_port/hook\",\"headers\":{\"Authorization\":\"Bearer distinct-fixture-secret\"},\"allowInsecureHttp\":true,\"allowPrivateNetwork\":true}}],\"subscriptions\":[{\"id\":\"keep-dag\",\"channelId\":\"$wh_id\",\"enabled\":true,\"events\":[\"dag.run.failed\"]}]}" \
     >/dev/null
+
+curl -fsS -X PUT "http://127.0.0.1:$port1/api/v1/dags/silenced-dag/notifications" \
+    -H 'Content-Type: application/json' \
+    -d "{\"enabled\":false,\"events\":[\"dag.run.failed\"],\"subscriptions\":[{\"id\":\"keep-silenced\",\"channelId\":\"$wh_id\",\"enabled\":true}]}" \
+    >/dev/null
+
+curl -fsS -X PUT "http://127.0.0.1:$port1/api/v1/dags/narrow-dag/notifications" \
+    -H 'Content-Type: application/json' \
+    -d "{\"enabled\":true,\"events\":[\"dag.run.failed\"],\"subscriptions\":[{\"id\":\"keep-narrow\",\"channelId\":\"$wh_id\",\"enabled\":true}]}" \
+    >/dev/null
+
+# Verify baseline webhook delivery receives the unmasked Authorization header.
+curl -fsS -X POST "http://127.0.0.1:$port1/api/v1/dags/custom-dag/notifications/test" \
+    -H 'Content-Type: application/json' -d '{"targetId":"inline-wh"}' >/dev/null
+[ "$(jq -r '.auth' "$tmp/webhook-received.jsonl" | tail -n1)" = "Bearer distinct-fixture-secret" ] || fail "baseline webhook auth header mismatch"
 
 cat >"$tmp/triage1.json" <<JSON
 {
   "enabled": true,
   "workspace": "fixture",
   "dagu_url": "http://127.0.0.1:$port1",
-  "dagu_auth_vault_path": ""
+  "dagu_auth_vault_path": "",
+  "t3_project": "/workflows/local",
+  "state_dir": "$tmp/state1"
 }
 JSON
 
-# Initial reconcile -> changed=true, ok=true, 3 scopes (global + ops + custom-dag).
-out1=$(python3 "$reconcile" --config "$tmp/triage1.json")
-[ "$(jq -r '.ok' <<<"$out1")" = "true" ] || fail "initial reconcile failed: $out1"
-[ "$(jq -r '.changed' <<<"$out1")" = "true" ] || fail "initial reconcile expected changed=true: $out1"
-[ "$(jq -r '.scopesChecked' <<<"$out1")" = "3" ] || fail "expected 3 scopes checked: $out1"
-ch_id=$(jq -r '.channelId' <<<"$out1")
-pass "reconcile creates channel and merges global, workspace, and per-DAG routes"
+# First-boot --maintain registers T3 project, bootstraps Dagu routes, writes provisioned.json.
+maint1=$(DAGU_TRIAGE_ENSURE_PROJECT_BIN="$tmp/stubs/ensure-t3-project" \
+    DAGU_TRIAGE_NOTIFY_BIN="$tmp/stubs/notify-send" \
+    python3 "$reconcile" --config "$tmp/triage1.json" --maintain --notify-on-gap)
+[ "$(jq -r '.ok' <<<"$maint1")" = "true" ] || fail "first-boot maintain failed: $maint1"
+[ "$(jq -r '.bootstrapped' <<<"$maint1")" = "true" ] || fail "first-boot expected bootstrapped=true: $maint1"
+[ "$(jq -r '.scopesChecked' <<<"$maint1")" = "5" ] || fail "expected 5 scopes checked: $maint1"
+[ -f "$tmp/state1/provisioned.json" ] || fail "provisioned.json marker not created"
+grep -Fq "/workflows/local" "$tmp/ensure-project.log" || fail "ensure-t3-project not called on first-boot maintain"
+ch_id=$(jq -r '.channelId' <<<"$maint1")
+pass "first-boot --maintain registers project, reconciles 5 scopes, writes marker"
 
-# Verify existing routes & subscriptions were preserved.
-curl -fsS "http://127.0.0.1:$port1/api/v1/notification-routes/global" | jq -e '.routes | map(.id) | contains(["keep-global","dagu-failure-triage"])' >/dev/null || fail "global route not preserved"
-curl -fsS "http://127.0.0.1:$port1/api/v1/notification-routes/workspaces/ops" | jq -e '.routes | map(.id) | contains(["keep-ops","dagu-failure-triage"])' >/dev/null || fail "ops workspace route not preserved"
-curl -fsS "http://127.0.0.1:$port1/api/v1/dags/custom-dag/notifications" | jq -e '.subscriptions | map(.id) | contains(["keep-dag","dagu-failure-triage"])' >/dev/null || fail "custom-dag subscription not preserved"
-pass "existing destinations preserved across all scopes"
+# Verify inline webhook Authorization header was NOT overwritten with a masked preview!
+curl -fsS -X POST "http://127.0.0.1:$port1/api/v1/dags/custom-dag/notifications/test" \
+    -H 'Content-Type: application/json' -d '{"targetId":"inline-wh"}' >/dev/null
+[ "$(jq -r '.auth' "$tmp/webhook-received.jsonl" | tail -n1)" = "Bearer distinct-fixture-secret" ] || fail "reconcile overwrote inline webhook Authorization header!"
+pass "inline webhook Authorization secret preserved unmasked after reconcile"
 
-# Idempotent second run -> changed=false.
+# Verify deliberately silenced routes/subscriptions stayed silenced and narrow subscriptions kept narrow events!
+curl -fsS "http://127.0.0.1:$port1/api/v1/notification-routes/global" \
+    | jq -e '.routes[] | select(.id=="keep-global") | .enabled == false' >/dev/null || fail "silenced global route was activated!"
+curl -fsS "http://127.0.0.1:$port1/api/v1/dags/silenced-dag/notifications" \
+    | jq -e '.subscriptions[] | select(.id=="keep-silenced") | .enabled == false' >/dev/null || fail "silenced DAG subscription was activated!"
+curl -fsS "http://127.0.0.1:$port1/api/v1/dags/narrow-dag/notifications" \
+    | jq -e '.subscriptions[] | select(.id=="keep-narrow") | (.events == ["dag.run.failed"])' >/dev/null || fail "narrow DAG subscription had its event filter widened!"
+curl -fsS "http://127.0.0.1:$port1/api/v1/dags/custom-dag/notifications" \
+    | jq -e '.targets[] | select(.id=="inline-wh") | (.events == ["dag.run.failed"])' >/dev/null || fail "inline-wh target had its event filter widened!"
+pass "silenced destinations stay silent and narrow filters stay narrow"
+
+# Idempotent reapply -> changed=false.
 out2=$(python3 "$reconcile" --config "$tmp/triage1.json")
 [ "$(jq -r '.changed' <<<"$out2")" = "false" ] || fail "reconcile not idempotent: $out2"
 [ "$(jq -r '.ok' <<<"$out2")" = "true" ] || fail "second reconcile not ok: $out2"
 pass "reconcile is idempotent on reapply"
 
-# Audit passes.
-audit_ok=$(python3 "$reconcile" --config "$tmp/triage1.json" --audit)
-[ "$(jq -r '.ok' <<<"$audit_ok")" = "true" ] || fail "audit failed unexpectedly: $audit_ok"
-pass "coverage audit passes when all scopes covered"
-
-# Simulate UI override removing managed subscription from custom-dag -> audit fails & notifies independently.
-curl -fsS -X PUT "http://127.0.0.1:$port1/api/v1/dags/custom-dag/notifications" \
+# Audit MUST FAIL when DAG-wide events omit partially_succeeded even if subscription lists both!
+curl -fsS -X PUT "http://127.0.0.1:$port1/api/v1/dags/narrow-dag/notifications" \
     -H 'Content-Type: application/json' \
-    -d "{\"enabled\":true,\"events\":[\"dag.run.failed\"],\"subscriptions\":[{\"id\":\"keep-dag\",\"channelId\":\"$wh_id\",\"enabled\":true,\"events\":[\"dag.run.failed\"]}]}" \
+    -d "{\"enabled\":true,\"events\":[\"dag.run.failed\"],\"subscriptions\":[{\"id\":\"dagu-failure-triage\",\"channelId\":\"$ch_id\",\"enabled\":true,\"events\":[\"dag.run.failed\",\"dag.run.partially_succeeded\"]}]}" \
     >/dev/null
 
 set +e
-audit_gap=$(PATH="$tmp/stubs:$PATH" python3 "$reconcile" --config "$tmp/triage1.json" --audit --notify-on-gap)
+audit_gap=$(DAGU_TRIAGE_ENSURE_PROJECT_BIN="$tmp/stubs/ensure-t3-project" \
+    DAGU_TRIAGE_NOTIFY_BIN="$tmp/stubs/notify-send" \
+    python3 "$reconcile" --config "$tmp/triage1.json" --maintain --notify-on-gap)
 audit_rc=$?
 set -e
-[ "$audit_rc" -ne 0 ] || fail "audit should fail when DAG override drops triage route"
-grep -Fq "custom-dag" <<<"$audit_gap" || fail "audit output missing custom-dag gap: $audit_gap"
-grep -Fq "custom-dag" "$tmp/gap-alerts.log" || fail "independent notify-on-gap alert did not fire"
-pass "coverage audit detects override gap and sends independent alert"
+[ "$audit_rc" -ne 0 ] || fail "audit/maintain must fail when DAG-wide events drop partially_succeeded"
+grep -Fq "narrow-dag" <<<"$audit_gap" || fail "audit output missing narrow-dag gap: $audit_gap"
+grep -Fq "narrow-dag" "$tmp/gap-alerts.log" || fail "independent notify-on-gap alert did not fire on drift"
+pass "maintain/audit catches narrow DAG-wide event filter drift and alerts independently"
 
-# Disable (rollback) -> disables managed channel while preserving existing webhook channel.
+# Disable (rollback) -> disables managed channel, removes marker, keeps silenced destinations silent.
 jq '.enabled = false' "$tmp/triage1.json" >"$tmp/triage1-off.json"
 out_off=$(python3 "$reconcile" --config "$tmp/triage1-off.json")
 [ "$(jq -r '.changed' <<<"$out_off")" = "true" ] || fail "disable should mark changed=true"
+[ ! -e "$tmp/state1/provisioned.json" ] || fail "provisioned.json should be removed on disable"
 curl -fsS "http://127.0.0.1:$port1/api/v1/notification-channels/$ch_id" | jq -e '.enabled == false' >/dev/null || fail "managed channel was not disabled"
 curl -fsS "http://127.0.0.1:$port1/api/v1/notification-channels/$wh_id" | jq -e '.enabled == true' >/dev/null || fail "existing webhook channel was disturbed"
-pass "rollback disables managed channel and keeps unrelated channels intact"
+curl -fsS "http://127.0.0.1:$port1/api/v1/notification-routes/global" | jq -e '.routes[] | select(.id=="keep-global") | .enabled == false' >/dev/null || fail "silenced global route changed on disable"
+curl -fsS "http://127.0.0.1:$port1/api/v1/dags/silenced-dag/notifications" | jq -e '.subscriptions[] | select(.id=="keep-silenced") | .enabled == false' >/dev/null || fail "silenced DAG subscription changed on disable"
+pass "rollback disables managed channel, removes marker, keeps silenced routes silent"
 
 kill "$pid"; wait "$pid" 2>/dev/null || true; pid=""
+kill "$wh_pid"; wait "$wh_pid" 2>/dev/null || true; wh_pid=""
 
 # ---------------------------------------------------------------------------
-# 3. Authenticated Dagu 2.27 (auth.mode: builtin + Wyrwood/bao credentials)
+# 3. Authenticated Dagu 2.27 (auth.mode: builtin + Wyrwood/bao + disabled Ansible gate)
 # ---------------------------------------------------------------------------
-mkdir -p "$tmp/dagu2/dags" "$tmp/dagu2/home"
+mkdir -p "$tmp/dagu2/dags" "$tmp/dagu2/home" "$tmp/state2"
 cat >"$tmp/dagu2/config.yml" <<YAML
 skip_examples: true
 auth:
@@ -221,26 +285,67 @@ for _ in $(seq 1 40); do
     sleep 0.25
 done
 
-# Bootstrap builtin admin user on the disposable Dagu instance.
+# Bootstrap builtin admin user and seed an UNRELATED webhook channel.
 curl -fsS -X POST "http://127.0.0.1:$port2/api/v1/auth/setup" \
     -H 'Content-Type: application/json' \
     -d '{"username":"admin","password":"TestAdminPassword123!"}' >/dev/null
+admin_tok=$(curl -fsS -X POST "http://127.0.0.1:$port2/api/v1/auth/login" \
+    -H 'Content-Type: application/json' \
+    -d '{"username":"admin","password":"TestAdminPassword123!"}' | jq -r '.token')
+curl -fsS -X POST "http://127.0.0.1:$port2/api/v1/notification-channels" \
+    -H 'Content-Type: application/json' \
+    -H "Authorization: Bearer $admin_tok" \
+    -d '{"name":"unrelated-webhook","type":"webhook","enabled":true,"webhook":{"url":"https://example.invalid/other"}}' >/dev/null
+
+# Verify Ansible disabled-mode tasks DO NOT call reconcile when an unrelated channel exists without provisioned.json!
+"$(head -1 "$(command -v ansible-playbook)" | sed 's/^#! *//')" -I - "$root/container.yml" "$tmp" "$port2" "$reconcile" <<'PY'
+import sys, yaml
+src, tmp, port2, reconcile_bin = sys.argv[1:]
+play = yaml.safe_load(open(src))[0]
+vscode_block = next(t for t in play["tasks"] if t["name"] == "Apply system-wide configurations as vscode")
+names = {
+    "Check whether local Dagu server is reachable",
+    "Check for Dagu failure triage provisioning marker when disabled (for rollback)",
+    "Reconcile Dagu failure triage notification routes",
+}
+selected = [t for t in vscode_block["block"] if t.get("name") in names]
+out = [{
+    "name": "disabled-gate",
+    "hosts": "localhost",
+    "connection": "local",
+    "gather_facts": False,
+    "vars": {
+        "dagu_triage_enabled": False,
+        "dagu_triage_dagu_url": f"http://127.0.0.1:{port2}",
+        "dagu_triage_state_dir": f"{tmp}/state2",
+    },
+    "tasks": selected,
+}]
+body = yaml.safe_dump(out).replace("/usr/local/bin/dagu-triage-reconcile", reconcile_bin)
+open(f"{tmp}/disabled-gate.yml", "w").write(body)
+PY
+
+cat >"$tmp/stubs/bao" <<'SH'
+#!/usr/bin/env bash
+exit 1
+SH
+chmod +x "$tmp/stubs/bao"
+
+PATH="$tmp/stubs:$PATH" ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_INVENTORY_UNPARSED_WARNING=False \
+    ansible-playbook "$tmp/disabled-gate.yml" >/dev/null
+pass "disabled Ansible playbook skips reconcile cleanly when only unrelated channels exist"
 
 cat >"$tmp/triage2.json" <<JSON
 {
   "enabled": true,
   "workspace": "fixture-auth",
   "dagu_url": "http://127.0.0.1:$port2",
-  "dagu_auth_vault_path": "kv/workspace/dagu/admin"
+  "dagu_auth_vault_path": "kv/workspace/dagu/admin",
+  "state_dir": "$tmp/state2"
 }
 JSON
 
 # Without credentials, reconciler fails clearly on 401.
-cat >"$tmp/stubs/bao" <<'SH'
-#!/usr/bin/env bash
-exit 1
-SH
-chmod +x "$tmp/stubs/bao"
 set +e
 unauth_err=$(PATH="$tmp/stubs:$PATH" python3 "$reconcile" --config "$tmp/triage2.json" 2>&1)
 unauth_rc=$?

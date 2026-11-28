@@ -451,18 +451,17 @@
           register: dagu_health
           failed_when: false
 
-        - name: Check for existing Dagu notification channels when disabled (for rollback)
+        - name: Check for Dagu failure triage provisioning marker when disabled (for rollback)
           when: not (dagu_triage_enabled | default(false) | bool) and (dagu_health.status | default(0)) == 200
-          ansible.builtin.find:
-            paths: "{{ (dagu_triage_dagu_data_dir | default('/home/vscode/.local/share/dagu/data')) }}/notifications/channels"
-            patterns: "*.json"
-          register: dagu_existing_channels
+          ansible.builtin.stat:
+            path: "{{ (dagu_triage_state_dir | default('/home/vscode/.local/share/dagu/triage-state')) }}/provisioned.json"
+          register: dagu_triage_provisioned_marker
 
         - name: Reconcile Dagu failure triage notification routes
           when: >-
             (dagu_health.status | default(0)) == 200 and
             ((dagu_triage_enabled | default(false) | bool) or
-             ((dagu_existing_channels.matched | default(0)) > 0))
+             (dagu_triage_provisioned_marker.stat.exists | default(false)))
           ansible.builtin.command:
             argv:
               - /usr/local/bin/dagu-triage-reconcile

@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Reconcile and audit Dagu's built-in notification routes for failure triage.
+"""Reconcile, bootstrap, and audit Dagu's built-in notification routes for failure triage.
 
 Talks to Dagu's HTTP API (`/api/v1/notification-channels`, `/api/v1/notification-routes`,
-`/api/v1/dags/{fileName}/notifications`) and preserves all existing channels, routes,
-and per-DAG notification settings.
+`/api/v1/dags/{fileName}/notifications`) while preserving:
+- all inline target secrets (webhook URL/headers/HMAC, Slack/Teams URLs, Telegram bot tokens),
+- existing destinations' effective enablement and event filters across enable and rollback.
 
 Authentication (checked in order):
 1. `--token` / `DAGU_ADMIN_TOKEN` (Bearer token)
@@ -17,19 +18,30 @@ Authentication (checked in order):
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 from typing import Any
 
 
 CHANNEL_NAME = "dagu-failure-triage"
 ROUTE_ID = "dagu-failure-triage"
 REQUIRED_EVENTS = ["dag.run.failed", "dag.run.partially_succeeded"]
+ALL_KNOWN_EVENTS = [
+    "dag.run.waiting",
+    "dag.run.succeeded",
+    "dag.run.partially_succeeded",
+    "dag.run.failed",
+    "dag.run.aborted",
+    "dag.run.rejected",
+]
 DEFAULT_HOOK_COMMAND = "/usr/local/bin/dagu-triage-hook"
 
 
@@ -90,6 +102,40 @@ def load_config(path: str) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise ValueError(f"config must be a JSON object: {path}")
     return data
+
+
+def provisioned_marker_path(cfg: dict[str, Any]) -> Path:
+    state_dir = Path(str(cfg.get("state_dir") or "/home/vscode/.local/share/dagu/triage-state"))
+    return state_dir / "provisioned.json"
+
+
+def write_provisioned_marker(cfg: dict[str, Any], channel_id: str) -> None:
+    marker = provisioned_marker_path(cfg)
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".prov.", suffix=".tmp", dir=str(marker.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(
+                {
+                    "channelId": channel_id,
+                    "workspace": str(cfg.get("workspace") or ""),
+                },
+                fh,
+                indent=2,
+            )
+            fh.write("\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, marker)
+    except Exception:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_name)
+        raise
+
+
+def remove_provisioned_marker(cfg: dict[str, Any]) -> None:
+    with contextlib.suppress(FileNotFoundError):
+        provisioned_marker_path(cfg).unlink()
 
 
 def read_vault_credentials(vault_path: str) -> dict[str, str]:
@@ -203,7 +249,6 @@ def get_dag_notifications(client: DaguClient, dag_name: str) -> dict[str, Any] |
         _, data = client.request("GET", f"/api/v1/dags/{encoded}/notifications")
         if not isinstance(data, dict):
             return None
-        # Dagu returns an empty default object with no id/targets/subscriptions when unset.
         if not data.get("id") and not data.get("targets") and not data.get("subscriptions"):
             return None
         return data
@@ -213,16 +258,35 @@ def get_dag_notifications(client: DaguClient, dag_name: str) -> dict[str, Any] |
         raise
 
 
-def has_required_events(events: list[str] | None) -> bool:
-    s = {str(e) for e in (events or [])}
-    return all(req in s for req in REQUIRED_EVENTS)
+def matches_dagu_event(configured_events: list[str] | None, actual: str) -> bool:
+    """Match Dagu v2.27 `matchesConfiguredEvent` semantics exactly."""
+    ev_set = {str(e) for e in (configured_events or [])}
+    if actual in ev_set:
+        return True
+    return actual == "dag.run.partially_succeeded" and "dag.run.succeeded" in ev_set
+
+
+def matches_all_required_events(configured_events: list[str] | None) -> bool:
+    return all(matches_dagu_event(configured_events, req) for req in REQUIRED_EVENTS)
+
+
+def effective_dag_item_events(dag_events: list[str], item_events: list[str] | None) -> list[str]:
+    """Compute exact events a target or subscription matched under the old DAG-wide filter."""
+    matched: list[str] = []
+    for ev in ALL_KNOWN_EVENTS:
+        if not matches_dagu_event(dag_events, ev):
+            continue
+        if not item_events or matches_dagu_event(item_events, ev):
+            matched.append(ev)
+    return matched
 
 
 def merge_managed_route(route_set: dict[str, Any], channel_id: str) -> tuple[dict[str, Any], bool]:
     existing_routes = list(route_set.get("routes") or [])
+    was_disabled = not bool(route_set.get("enabled", False))
     new_routes: list[dict[str, Any]] = []
     found = False
-    changed = not bool(route_set.get("enabled", False))
+    changed = was_disabled
 
     desired = {
         "id": ROUTE_ID,
@@ -244,14 +308,18 @@ def merge_managed_route(route_set: dict[str, Any], channel_id: str) -> tuple[dic
                     changed = True
                 new_routes.append(desired)
             else:
-                # Deduplicate duplicate managed entries for the same scope.
                 changed = True
         else:
+            # If the route set was disabled, keep existing routes silenced rather
+            # than activating them when enabling the route set for triage.
+            effective_enabled = False if was_disabled else bool(r.get("enabled", True))
+            if effective_enabled != bool(r.get("enabled", True)):
+                changed = True
             new_routes.append(
                 {
                     "id": r["id"],
                     "channelId": r["channelId"],
-                    "enabled": bool(r.get("enabled", True)),
+                    "enabled": effective_enabled,
                     "events": list(r.get("events") or []),
                 }
             )
@@ -270,18 +338,93 @@ def merge_managed_route(route_set: dict[str, Any], channel_id: str) -> tuple[dic
 
 
 def sanitize_target_for_put(target: dict[str, Any]) -> dict[str, Any]:
-    out = dict(target)
-    for k in ("createdAt", "updatedAt", "updatedBy"):
-        out.pop(k, None)
+    """Convert Dagu PublicTarget to NotificationTargetInput without overwriting secrets.
+
+    In Dagu v2.27 `preserveTargetSecrets` keeps stored secrets when secret fields
+    are omitted/empty on PUT, whereas sending back preview/masked values (such as
+    `webhook.headers` previews) overwrites the real credentials.
+    """
+    out: dict[str, Any] = {
+        "id": target["id"],
+        "type": target["type"],
+        "enabled": bool(target.get("enabled", True)),
+    }
+    if target.get("name"):
+        out["name"] = target["name"]
+    if target.get("events") is not None:
+        out["events"] = list(target.get("events") or [])
+
+    ttype = str(target.get("type") or "")
+    if ttype == "email" and isinstance(target.get("email"), dict):
+        out["email"] = dict(target["email"])
+    elif ttype == "webhook" and isinstance(target.get("webhook"), dict):
+        wh = target["webhook"]
+        clean_wh: dict[str, Any] = {}
+        # Omit `url`, `headers`, and `hmacSecret` so Dagu preserves the stored values.
+        for key in ("messageTemplate", "bodyTemplate", "allowInsecureHttp", "allowPrivateNetwork"):
+            if key in wh and wh[key] is not None:
+                clean_wh[key] = wh[key]
+        out["webhook"] = clean_wh
+    elif ttype == "slack" and isinstance(target.get("slack"), dict):
+        sl = target["slack"]
+        clean_sl: dict[str, Any] = {}
+        if "messageTemplate" in sl and sl["messageTemplate"] is not None:
+            clean_sl["messageTemplate"] = sl["messageTemplate"]
+        out["slack"] = clean_sl
+    elif ttype == "telegram" and isinstance(target.get("telegram"), dict):
+        tg = target["telegram"]
+        clean_tg: dict[str, Any] = {}
+        for key in ("chatId", "topicId", "messageTemplate"):
+            if key in tg and tg[key] is not None:
+                clean_tg[key] = tg[key]
+        out["telegram"] = clean_tg
+    elif ttype == "teams" and isinstance(target.get("teams"), dict):
+        tm = target["teams"]
+        clean_tm: dict[str, Any] = {}
+        if "messageTemplate" in tm and tm["messageTemplate"] is not None:
+            clean_tm["messageTemplate"] = tm["messageTemplate"]
+        out["teams"] = clean_tm
+    elif ttype == "command" and isinstance(target.get("command"), dict):
+        out["command"] = dict(target["command"])
     return out
 
 
 def merge_dag_override(settings: dict[str, Any], channel_id: str) -> tuple[dict[str, Any], bool]:
-    subs = list(settings.get("subscriptions") or [])
+    was_disabled = not bool(settings.get("enabled", False))
+    old_dag_events = list(settings.get("events") or [])
+    new_dag_events = list(old_dag_events)
+    dag_events_expanded = False
+    for req in REQUIRED_EVENTS:
+        if not matches_dagu_event(new_dag_events, req):
+            new_dag_events.append(req)
+            dag_events_expanded = True
+
+    changed = was_disabled or dag_events_expanded
+
+    # Preserve existing targets' effective enablement, event filters, and secrets.
+    new_targets: list[dict[str, Any]] = []
+    for raw_t in settings.get("targets") or []:
+        if not isinstance(raw_t, dict):
+            continue
+        t = sanitize_target_for_put(raw_t)
+        orig_enabled = bool(t.get("enabled", True))
+        if was_disabled:
+            if orig_enabled:
+                t["enabled"] = False
+                changed = True
+        elif dag_events_expanded and orig_enabled:
+            eff = effective_dag_item_events(old_dag_events, t.get("events"))
+            if not eff:
+                t["enabled"] = False
+                changed = True
+            elif not t.get("events") or sorted(t.get("events") or []) != sorted(eff):
+                t["events"] = eff
+                changed = True
+        new_targets.append(t)
+
+    # Preserve existing subscriptions' effective enablement and event filters; upsert managed subscription.
     new_subs: list[dict[str, Any]] = []
     found = False
-    changed = not bool(settings.get("enabled", False))
-
     desired_sub = {
         "id": ROUTE_ID,
         "channelId": channel_id,
@@ -289,7 +432,7 @@ def merge_dag_override(settings: dict[str, Any], channel_id: str) -> tuple[dict[
         "events": list(REQUIRED_EVENTS),
     }
 
-    for sub in subs:
+    for sub in settings.get("subscriptions") or []:
         if sub.get("id") == ROUTE_ID or sub.get("channelId") == channel_id:
             if not found:
                 found = True
@@ -304,38 +447,65 @@ def merge_dag_override(settings: dict[str, Any], channel_id: str) -> tuple[dict[
             else:
                 changed = True
         else:
-            entry = {
+            entry: dict[str, Any] = {
                 "id": sub["id"],
                 "channelId": sub["channelId"],
                 "enabled": bool(sub.get("enabled", True)),
             }
             if sub.get("events") is not None:
                 entry["events"] = list(sub.get("events") or [])
+            if was_disabled:
+                if entry["enabled"]:
+                    entry["enabled"] = False
+                    changed = True
+            elif dag_events_expanded and entry["enabled"]:
+                eff = effective_dag_item_events(old_dag_events, entry.get("events"))
+                if not eff:
+                    entry["enabled"] = False
+                    changed = True
+                elif not entry.get("events") or sorted(entry.get("events") or []) != sorted(eff):
+                    entry["events"] = eff
+                    changed = True
             new_subs.append(entry)
 
     if not found:
         new_subs.append(desired_sub)
         changed = True
 
-    dag_events = list(settings.get("events") or [])
-    if dag_events:
-        for req in REQUIRED_EVENTS:
-            if req not in dag_events:
-                dag_events.append(req)
-                changed = True
-    else:
-        dag_events = list(REQUIRED_EVENTS)
-        changed = True
-
-    targets = [sanitize_target_for_put(t) for t in (settings.get("targets") or []) if isinstance(t, dict)]
-
     payload = {
         "enabled": True,
-        "events": dag_events,
-        "targets": targets,
+        "events": new_dag_events,
+        "targets": new_targets,
         "subscriptions": new_subs,
     }
     return (payload, changed)
+
+
+def is_dag_override_covered(settings: dict[str, Any], channel_id: str) -> bool:
+    """Apply Dagu v2.27 `IsSubscriptionEventEnabled` rules for both required events."""
+    if not settings.get("enabled"):
+        return False
+    dag_events = list(settings.get("events") or [])
+    if not matches_all_required_events(dag_events):
+        return False
+    for sub in settings.get("subscriptions") or []:
+        if sub.get("channelId") != channel_id or sub.get("enabled") is not True:
+            continue
+        sub_events = list(sub.get("events") or [])
+        if not sub_events or matches_all_required_events(sub_events):
+            return True
+    return False
+
+
+def is_route_set_covered(route_set: dict[str, Any], channel_id: str) -> bool:
+    if not route_set.get("enabled"):
+        return False
+    for r in route_set.get("routes") or []:
+        if r.get("channelId") != channel_id or r.get("enabled") is not True:
+            continue
+        if matches_all_required_events(r.get("events")):
+            return True
+    return False
 
 
 def audit_coverage(client: DaguClient, hook_command: str) -> dict[str, Any]:
@@ -357,12 +527,7 @@ def audit_coverage(client: DaguClient, hook_command: str) -> dict[str, Any]:
     # 1. Global route set.
     scopes_checked += 1
     global_rs = get_global_route_set(client)
-    global_matches = [
-        r
-        for r in (global_rs.get("routes") or [])
-        if r.get("channelId") == ch_id and r.get("enabled") is True and has_required_events(r.get("events"))
-    ]
-    if not global_rs.get("enabled") or not global_matches:
+    if not is_route_set_covered(global_rs, ch_id):
         gaps.append("global route set missing active managed triage route for failed + partially_succeeded")
 
     # 2. Named workspace route sets that do not inherit global.
@@ -371,12 +536,7 @@ def audit_coverage(client: DaguClient, hook_command: str) -> dict[str, Any]:
             continue
         scopes_checked += 1
         ws_name = str(rs.get("workspace") or "")
-        matches = [
-            r
-            for r in (rs.get("routes") or [])
-            if r.get("channelId") == ch_id and r.get("enabled") is True and has_required_events(r.get("events"))
-        ]
-        if not rs.get("enabled") or not matches:
+        if not is_route_set_covered(rs, ch_id):
             gaps.append(f"workspace route set {ws_name!r} (inheritGlobal=false) missing active managed triage route")
 
     # 3. Per-DAG notification overrides.
@@ -385,16 +545,8 @@ def audit_coverage(client: DaguClient, hook_command: str) -> dict[str, Any]:
         if settings is None:
             continue
         scopes_checked += 1
-        dag_events = settings.get("events") or []
-        sub_matches = [
-            sub
-            for sub in (settings.get("subscriptions") or [])
-            if sub.get("channelId") == ch_id
-            and sub.get("enabled") is True
-            and has_required_events(sub.get("events") or dag_events)
-        ]
-        if not settings.get("enabled") or not sub_matches:
-            gaps.append(f"DAG notification override {dag_name!r} missing active managed triage subscription")
+        if not is_dag_override_covered(settings, ch_id):
+            gaps.append(f"DAG notification override {dag_name!r} does not deliver both failed and partially_succeeded to triage")
 
     return {
         "ok": len(gaps) == 0,
@@ -404,7 +556,9 @@ def audit_coverage(client: DaguClient, hook_command: str) -> dict[str, Any]:
     }
 
 
-def reconcile(client: DaguClient, *, enabled: bool, hook_command: str) -> dict[str, Any]:
+def reconcile(
+    client: DaguClient, *, cfg: dict[str, Any], enabled: bool, hook_command: str
+) -> dict[str, Any]:
     changed = False
     channels = list_channels(client)
     ch = find_managed_channel(channels)
@@ -423,6 +577,7 @@ def reconcile(client: DaguClient, *, enabled: bool, hook_command: str) -> dict[s
                 },
             )
             changed = True
+        remove_provisioned_marker(cfg)
         return {
             "ok": True,
             "enabled": False,
@@ -496,6 +651,8 @@ def reconcile(client: DaguClient, *, enabled: bool, hook_command: str) -> dict[s
             changed = True
 
     audit = audit_coverage(client, hook_command)
+    if audit["ok"]:
+        write_provisioned_marker(cfg, ch_id)
     return {
         "ok": audit["ok"],
         "enabled": True,
@@ -506,9 +663,35 @@ def reconcile(client: DaguClient, *, enabled: bool, hook_command: str) -> dict[s
     }
 
 
+def ensure_t3_project(cfg: dict[str, Any]) -> tuple[bool, str]:
+    project = str(cfg.get("t3_project") or "/workflows/local")
+    helper = os.environ.get("DAGU_TRIAGE_ENSURE_PROJECT_BIN") or "/usr/local/bin/ensure-t3-project"
+    if not os.path.isfile(helper):
+        helper = "ensure-t3-project"
+    env = dict(os.environ)
+    if not env.get("WORKSPACE_NAME"):
+        ws = str(cfg.get("workspace") or "")
+        if ws:
+            env["WORKSPACE_NAME"] = ws
+    try:
+        proc = subprocess.run(
+            [helper, "--workspace", project, "Workflows"],
+            text=True,
+            capture_output=True,
+            env=env,
+            timeout=15,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return (False, str(exc))
+    if proc.returncode != 0:
+        return (False, proc.stderr.strip() or proc.stdout.strip() or f"exit {proc.returncode}")
+    return (True, proc.stdout.strip())
+
+
 def notify_gap(workspace: str, gaps: list[str]) -> None:
     cmd = [
-        "/workflows/main/bin/notify-send",
+        os.environ.get("DAGU_TRIAGE_NOTIFY_BIN") or "/workflows/main/bin/notify-send",
         "--title",
         f"Dagu triage coverage gap ({workspace})",
         "--priority",
@@ -524,7 +707,7 @@ def notify_gap(workspace: str, gaps: list[str]) -> None:
 
 
 def main(argv: list[str]) -> int:
-    p = argparse.ArgumentParser(description="Reconcile or audit Dagu failure triage notifications.")
+    p = argparse.ArgumentParser(description="Reconcile, maintain, or audit Dagu failure triage notifications.")
     p.add_argument("--config", default="/etc/dagu/triage.json", help="Path to triage JSON config.")
     p.add_argument("--dagu-url", default="", help="Override Dagu API base URL.")
     p.add_argument("--hook-command", default=DEFAULT_HOOK_COMMAND, help="Command configured on the managed channel.")
@@ -534,9 +717,14 @@ def main(argv: list[str]) -> int:
     p.add_argument("--password", default="", help="Explicit Dagu admin password.")
     p.add_argument("--audit", action="store_true", help="Read-only coverage check without mutating Dagu.")
     p.add_argument(
+        "--maintain",
+        action="store_true",
+        help="Ensure T3 project registration, bootstrap Dagu routes on first boot if unprovisioned, and audit coverage.",
+    )
+    p.add_argument(
         "--notify-on-gap",
         action="store_true",
-        help="Send an independent ntfy alert when --audit detects a coverage gap.",
+        help="Send an independent ntfy alert when coverage audit detects a gap.",
     )
     args = p.parse_args(argv)
 
@@ -546,6 +734,43 @@ def main(argv: list[str]) -> int:
 
     try:
         client = build_client(args, cfg)
+
+        if args.maintain:
+            if not enabled:
+                print(json.dumps({"ok": True, "enabled": False, "skipped": True, "gaps": []}))
+                return 0
+            proj_ok, proj_msg = ensure_t3_project(cfg)
+            marker = provisioned_marker_path(cfg)
+            bootstrapped = False
+            if not marker.exists():
+                res = reconcile(client, cfg=cfg, enabled=True, hook_command=args.hook_command)
+                bootstrapped = True
+                gaps = list(res.get("gaps") or [])
+                ch_id = res.get("channelId")
+                scopes = res.get("scopesChecked", 0)
+            else:
+                res = audit_coverage(client, args.hook_command)
+                gaps = list(res.get("gaps") or [])
+                ch_id = res.get("channelId")
+                scopes = res.get("scopesChecked", 0)
+            if not proj_ok:
+                gaps.append(f"T3 project registration failed: {proj_msg}")
+            out = {
+                "ok": len(gaps) == 0,
+                "enabled": True,
+                "bootstrapped": bootstrapped,
+                "projectOk": proj_ok,
+                "channelId": ch_id,
+                "scopesChecked": scopes,
+                "gaps": gaps,
+            }
+            print(json.dumps(out))
+            if gaps:
+                if args.notify_on_gap:
+                    notify_gap(workspace, gaps)
+                return 1
+            return 0
+
         if args.audit:
             if not enabled:
                 print(json.dumps({"ok": True, "enabled": False, "skipped": True, "gaps": []}))
@@ -558,7 +783,7 @@ def main(argv: list[str]) -> int:
                 return 1
             return 0
 
-        result = reconcile(client, enabled=enabled, hook_command=args.hook_command)
+        result = reconcile(client, cfg=cfg, enabled=enabled, hook_command=args.hook_command)
         print(json.dumps(result))
         return 0 if result["ok"] else 1
     except DaguAPIError as exc:

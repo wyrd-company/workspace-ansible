@@ -144,9 +144,17 @@ sets, and per-DAG notification overrides while preserving existing
 destinations.
 
 `dagu-triage-reconcile --audit` checks coverage across every effective scope
-(and `--notify-on-gap` sends an independent `notify-send` alert on failure).
-Disabling `dagu_triage_enabled` removes the recovery schedule and disables the
-managed command channel while retaining incident state and unrelated
-notification configuration. `tests/dagu-failure-triage.sh` verifies template
-rendering, fork overrides, reconciliation, coverage audits, and both
+(including both DAG-wide and subscription event filters) and `--notify-on-gap`
+sends an independent `notify-send` alert on drift. The scheduled
+`dagu-triage-recover` DAG runs `dagu-triage-reconcile --maintain --notify-on-gap`
+before draining pending incidents so fresh containers finish T3 project
+registration and route reconciliation automatically after Dagu and T3 Code
+start, and ongoing route drift is surfaced automatically. Disabling
+`dagu_triage_enabled` removes the recovery schedule and disables the managed
+command channel only when triage was provisioned here (via
+`triage-state/provisioned.json`), retaining incident state, inline target
+secrets, and unrelated notification configuration untouched.
+`tests/dagu-failure-triage.sh` verifies template rendering, fork overrides,
+reconciliation, secret preservation against a live webhook receiver, silenced
+route preservation, coverage audits, first-boot maintenance, and both
 unauthenticated and authenticated (`auth.mode: builtin`) Dagu 2.27 instances.
