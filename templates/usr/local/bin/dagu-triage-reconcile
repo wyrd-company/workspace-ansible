@@ -109,7 +109,20 @@ def provisioned_marker_path(cfg: dict[str, Any]) -> Path:
     return state_dir / "provisioned.json"
 
 
-def write_provisioned_marker(cfg: dict[str, Any], channel_id: str) -> None:
+def read_provisioned_marker(cfg: dict[str, Any]) -> dict[str, Any] | None:
+    marker = provisioned_marker_path(cfg)
+    if not marker.exists():
+        return None
+    try:
+        data = json.loads(marker.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def write_provisioned_marker(
+    cfg: dict[str, Any], channel_id: str, *, complete: bool
+) -> None:
     marker = provisioned_marker_path(cfg)
     marker.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=".prov.", suffix=".tmp", dir=str(marker.parent))
@@ -119,6 +132,7 @@ def write_provisioned_marker(cfg: dict[str, Any], channel_id: str) -> None:
                 {
                     "channelId": channel_id,
                     "workspace": str(cfg.get("workspace") or ""),
+                    "complete": complete,
                 },
                 fh,
                 indent=2,
@@ -585,6 +599,15 @@ def reconcile(
             "channelId": str(ch["id"]) if ch else None,
         }
 
+    # Record durable ownership BEFORE mutating Dagu so even a partial reconcile
+    # (failing mid-way through routes or audit) is always rolled back cleanly
+    # when triage is disabled.
+    write_provisioned_marker(
+        cfg,
+        str(ch["id"]) if isinstance(ch, dict) and ch.get("id") else "",
+        complete=False,
+    )
+
     # Ensure managed command channel exists and is enabled with the expected command.
     if ch is None:
         _, created = client.request(
@@ -618,6 +641,7 @@ def reconcile(
 
     assert isinstance(ch, dict) and ch.get("id")
     ch_id = str(ch["id"])
+    write_provisioned_marker(cfg, ch_id, complete=False)
 
     # 1. Global route set.
     global_rs = get_global_route_set(client)
@@ -652,7 +676,7 @@ def reconcile(
 
     audit = audit_coverage(client, hook_command)
     if audit["ok"]:
-        write_provisioned_marker(cfg, ch_id)
+        write_provisioned_marker(cfg, ch_id, complete=True)
     return {
         "ok": audit["ok"],
         "enabled": True,
@@ -740,9 +764,9 @@ def main(argv: list[str]) -> int:
                 print(json.dumps({"ok": True, "enabled": False, "skipped": True, "gaps": []}))
                 return 0
             proj_ok, proj_msg = ensure_t3_project(cfg)
-            marker = provisioned_marker_path(cfg)
+            marker_data = read_provisioned_marker(cfg)
             bootstrapped = False
-            if not marker.exists():
+            if marker_data is None or not marker_data.get("complete", False):
                 res = reconcile(client, cfg=cfg, enabled=True, hook_command=args.hook_command)
                 bootstrapped = True
                 gaps = list(res.get("gaps") or [])

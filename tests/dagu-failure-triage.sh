@@ -366,4 +366,85 @@ auth_audit=$(PATH="$tmp/stubs:$PATH" python3 "$reconcile" --config "$tmp/triage2
 [ "$(jq -r '.ok' <<<"$auth_audit")" = "true" ] || fail "authenticated audit failed: $auth_audit"
 pass "authenticated Dagu reconciles and audits using Wyrwood admin credentials"
 
+# ---------------------------------------------------------------------------
+# 4. Partial provisioning failure still records ownership so disabled Ansible rolls back
+# ---------------------------------------------------------------------------
+mkdir -p "$tmp/state3"
+cat >"$tmp/triage3-on.json" <<JSON
+{
+  "enabled": true,
+  "workspace": "fixture-partial",
+  "dagu_url": "http://127.0.0.1:0",
+  "dagu_auth_vault_path": "kv/workspace/dagu/admin",
+  "state_dir": "$tmp/state3"
+}
+JSON
+
+# Start a tiny proxy in front of Dagu (port2) that fails GET /api/v1/notification-routes with 503
+# after channel creation + global route PUT succeed.
+proxy_port=$((18500 + RANDOM % 1000))
+python3 - "$proxy_port" "$port2" <<'PY' &
+import http.server, sys, urllib.request, urllib.error
+pport, target = int(sys.argv[1]), int(sys.argv[2])
+class P(http.server.BaseHTTPRequestHandler):
+    def _handle(self):
+        if self.command == "GET" and self.path == "/api/v1/notification-routes":
+            self.send_response(503); self.end_headers(); self.wfile.write(b"injected 503"); return
+        n = int(self.headers.get("Content-Length", "0"))
+        body = self.rfile.read(n) if n else None
+        headers = {k: v for k, v in self.headers.items() if k.lower() in ("authorization", "content-type", "accept")}
+        req = urllib.request.Request(f"http://127.0.0.1:{target}{self.path}", data=body, headers=headers, method=self.command)
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                data = r.read()
+                self.send_response(r.status); self.send_header("Content-Type", r.headers.get("Content-Type", "application/json")); self.end_headers(); self.wfile.write(data)
+        except urllib.error.HTTPError as e:
+            data = e.read()
+            self.send_response(e.code); self.end_headers(); self.wfile.write(data)
+    do_GET = do_POST = do_PUT = do_DELETE = _handle
+    def log_message(self, *args): pass
+http.server.HTTPServer(("127.0.0.1", pport), P).serve_forever()
+PY
+wh_pid=$!
+sleep 0.3
+
+# Clear the global route and delete the channel created in test 3 so partial reconcile creates a fresh one.
+prev_ch=$(jq -r '.channelId' <<<"$auth_out")
+curl -fsS -X PUT "http://127.0.0.1:$port2/api/v1/notification-routes/global" \
+    -H 'Content-Type: application/json' -H "Authorization: Bearer $admin_tok" \
+    -d '{"enabled":false,"routes":[]}' >/dev/null
+curl -fsS -X DELETE "http://127.0.0.1:$port2/api/v1/notification-channels/$prev_ch" -H "Authorization: Bearer $admin_tok" >/dev/null
+jq --arg u "http://127.0.0.1:$proxy_port" '.dagu_url = $u' "$tmp/triage3-on.json" >"$tmp/triage3-proxy.json"
+
+set +e
+PATH="$tmp/stubs:$PATH" python3 "$reconcile" --config "$tmp/triage3-proxy.json" >/dev/null 2>&1
+partial_rc=$?
+set -e
+[ "$partial_rc" -ne 0 ] || fail "expected partial reconcile to fail on injected 503"
+[ -f "$tmp/state3/provisioned.json" ] || fail "partial reconcile failed to record provisioned.json ownership marker"
+[ "$(jq -r '.complete' "$tmp/state3/provisioned.json")" = "false" ] || fail "partial marker should have complete=false"
+partial_ch=$(jq -r '.channelId' "$tmp/state3/provisioned.json")
+[ -n "$partial_ch" ] || fail "partial marker missing channelId"
+
+# Now disable triage and run the actual Ansible disabled-mode tasks against healthy Dagu (port2):
+# Ansible MUST detect provisioned.json, disable the partially created channel, and clear the marker!
+cat >"$tmp/triage3-off.json" <<JSON
+{
+  "enabled": false,
+  "workspace": "fixture-partial",
+  "dagu_url": "http://127.0.0.1:$port2",
+  "dagu_auth_vault_path": "kv/workspace/dagu/admin",
+  "state_dir": "$tmp/state3"
+}
+JSON
+sed -e "s|$tmp/state2|$tmp/state3|g" -e "s|/etc/dagu/triage.json|$tmp/triage3-off.json|g" \
+    "$tmp/disabled-gate.yml" >"$tmp/disabled-rollback.yml"
+PATH="$tmp/stubs:$PATH" ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_INVENTORY_UNPARSED_WARNING=False \
+    ansible-playbook "$tmp/disabled-rollback.yml" >/dev/null
+
+[ ! -e "$tmp/state3/provisioned.json" ] || fail "rollback did not clear provisioned.json"
+curl -fsS "http://127.0.0.1:$port2/api/v1/notification-channels/$partial_ch" \
+    -H "Authorization: Bearer $admin_tok" | jq -e '.enabled == false' >/dev/null || fail "partially provisioned channel stayed enabled after disabled-mode rollback"
+pass "partial provisioning records ownership before mutation and disabled Ansible rolls it back cleanly"
+
 echo "PASSED: $checks checks"
