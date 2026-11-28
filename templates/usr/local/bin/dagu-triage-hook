@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Fixed administrator-managed command invoked by Dagu's built-in notification
+# command channel for `dag.run.failed` and `dag.run.partially_succeeded` events.
+#
+# Delegates to /workflows/main/bin/dagu-failure-triage so the triage logic ships
+# with shared workflows and shares `t3-thread-start` and `notify-send`.
+set -euo pipefail
+
+export PATH="/workflows/main/bin:/workflows/local/bin:/home/vscode/.local/bin:/home/linuxbrew/.linuxbrew/bin:${PATH:-/usr/local/bin:/usr/bin:/bin}"
+export VAULT_ADDR="${VAULT_ADDR:-unix:///run/wyrwood/vault.sock}"
+export BAO_ADDR="${BAO_ADDR:-${VAULT_ADDR}}"
+
+handler="${DAGU_TRIAGE_HANDLER:-/workflows/main/bin/dagu-failure-triage}"
+config="${DAGU_TRIAGE_CONFIG:-/etc/dagu/triage.json}"
+
+if [ ! -x "$handler" ]; then
+    echo "dagu-triage-hook: handler not found or not executable: $handler" >&2
+    exit 1
+fi
+
+exec "$handler" handle --config "$config"

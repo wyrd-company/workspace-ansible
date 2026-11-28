@@ -195,6 +195,24 @@
             group: root
             mode: '0755'
 
+        # Fixed command invoked by Dagu's built-in notification channel for failed/partial runs
+        - name: Install dagu-triage-hook
+          ansible.builtin.copy:
+            src: templates/usr/local/bin/dagu-triage-hook
+            dest: /usr/local/bin/dagu-triage-hook
+            owner: root
+            group: root
+            mode: '0755'
+
+        # Reconciles and audits Dagu's built-in notification channel and routes via Dagu's API
+        - name: Install dagu-triage-reconcile
+          ansible.builtin.copy:
+            src: templates/usr/local/bin/dagu-triage-reconcile
+            dest: /usr/local/bin/dagu-triage-reconcile
+            owner: root
+            group: root
+            mode: '0755'
+
         # The t3c-approvals service reviews T3 Code approvals, not questions, with an agent. Its
         # configuration is /etc/t3c-approvals/config.toml, rendered above.
         - name: Install t3c-approvals
@@ -364,6 +382,98 @@
                 remote: "origin"
                 worktree: "/workflows/local"
                 init_task: tasks/init_local_workflows.yml
+
+        # Dagu failure triage =================================================
+        - name: Ensure Dagu failure triage state directory exists
+          ansible.builtin.file:
+            path: "{{ dagu_triage_state_dir | default('/home/vscode/.local/share/dagu/triage-state') }}"
+            state: directory
+            mode: '0750'
+
+        - name: Find workflows git common dir for local managed-DAG exclude
+          ansible.builtin.command:
+            argv:
+              - git
+              - -C
+              - /workflows/local
+              - rev-parse
+              - --git-common-dir
+          register: workflows_git_common_dir
+          changed_when: false
+
+        - name: Ignore workspace-ansible managed DAGs in /workflows/local
+          ansible.builtin.lineinfile:
+            path: "{{ workflows_git_common_dir.stdout | trim }}/info/exclude"
+            line: "dags/_managed/"
+            create: true
+            mode: '0644'
+
+        - name: Ensure managed Dagu recovery directory exists
+          when: dagu_triage_enabled | default(false) | bool
+          ansible.builtin.file:
+            path: /workflows/local/dags/_managed
+            state: directory
+            mode: '0755'
+
+        - name: Deploy scheduled Dagu triage recovery DAG when enabled
+          when: dagu_triage_enabled | default(false) | bool
+          ansible.builtin.template:
+            src: templates/dagu-triage-recover.yml.j2
+            dest: /workflows/local/dags/_managed/dagu-triage-recover.yml
+            mode: '0644'
+
+        - name: Remove scheduled Dagu triage recovery DAG when disabled
+          when: not (dagu_triage_enabled | default(false) | bool)
+          ansible.builtin.file:
+            path: /workflows/local/dags/_managed/dagu-triage-recover.yml
+            state: absent
+
+        - name: Check whether local T3 Code server is reachable for triage project registration
+          when: dagu_triage_enabled | default(false) | bool
+          ansible.builtin.command:
+            argv:
+              - /usr/local/bin/ensure-t3-project
+              - --workspace
+              - "{{ dagu_triage_project | default('/workflows/local') }}"
+              - Workflows
+          environment:
+            PATH: "{{ lookup('env', 'PATH') }}"
+            WORKSPACE_NAME: "{{ name }}"
+          register: triage_t3_project
+          changed_when: "'Already a T3 project' not in triage_t3_project.stdout and 'No t3 CLI' not in triage_t3_project.stdout"
+          failed_when: false
+
+        - name: Check whether local Dagu server is reachable
+          ansible.builtin.uri:
+            url: "{{ (dagu_triage_dagu_url | default('http://127.0.0.1:8080')) }}/api/v1/health"
+            status_code: 200
+            timeout: 3
+          register: dagu_health
+          failed_when: false
+
+        - name: Check for existing Dagu notification channels when disabled (for rollback)
+          when: not (dagu_triage_enabled | default(false) | bool) and (dagu_health.status | default(0)) == 200
+          ansible.builtin.find:
+            paths: "{{ (dagu_triage_dagu_data_dir | default('/home/vscode/.local/share/dagu/data')) }}/notifications/channels"
+            patterns: "*.json"
+          register: dagu_existing_channels
+
+        - name: Reconcile Dagu failure triage notification routes
+          when: >-
+            (dagu_health.status | default(0)) == 200 and
+            ((dagu_triage_enabled | default(false) | bool) or
+             ((dagu_existing_channels.matched | default(0)) > 0))
+          ansible.builtin.command:
+            argv:
+              - /usr/local/bin/dagu-triage-reconcile
+              - --config
+              - /etc/dagu/triage.json
+          environment:
+            PATH: "{{ lookup('env', 'PATH') }}"
+            BAO_ADDR: "{{ lookup('env', 'BAO_ADDR') | default('unix:///run/wyrwood/vault.sock', true) }}"
+            VAULT_ADDR: "{{ lookup('env', 'VAULT_ADDR') | default('unix:///run/wyrwood/vault.sock', true) }}"
+          register: dagu_triage_reconcile_result
+          changed_when: "(dagu_triage_reconcile_result.stdout | default('{}') | from_json).changed | default(false)"
 
     # After the dotfiles: the install runs toha from brew
     - name: Install toha templates as root

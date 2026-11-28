@@ -128,3 +128,25 @@ decisions against a fake t3c.
 
 A workspace on forks adds its own vars, `/etc` templates and tasks under `fork/`, which
 upstream never commits to; see [docs/fork-overlay.md](docs/fork-overlay.md).
+
+## Dagu failure triage
+
+The playbook renders `/etc/dagu/triage.json` (from `dagu_triage_*` variables,
+disabled by default until prerequisites are in place), installs
+`/usr/local/bin/dagu-triage-hook` and `/usr/local/bin/dagu-triage-reconcile`,
+creates persistent incident state under `~/.local/share/dagu/triage-state`,
+and (when enabled) deploys a scheduled recovery DAG under
+`/workflows/local/dags/_managed/dagu-triage-recover.yml` (git-excluded via
+`info/exclude`), registers `/workflows/local` as a T3 Code project through
+`ensure-t3-project`, and reconciles Dagu's built-in notification command
+channel and routes across the global route set, non-inheriting workspace route
+sets, and per-DAG notification overrides while preserving existing
+destinations.
+
+`dagu-triage-reconcile --audit` checks coverage across every effective scope
+(and `--notify-on-gap` sends an independent `notify-send` alert on failure).
+Disabling `dagu_triage_enabled` removes the recovery schedule and disables the
+managed command channel while retaining incident state and unrelated
+notification configuration. `tests/dagu-failure-triage.sh` verifies template
+rendering, fork overrides, reconciliation, coverage audits, and both
+unauthenticated and authenticated (`auth.mode: builtin`) Dagu 2.27 instances.
