@@ -629,6 +629,19 @@ class H(http.server.BaseHTTPRequestHandler):
                 self.send_response(503); self.end_headers()
             else:
                 self.send_response(200); self.end_headers(); self.wfile.write(b"ok")
+        elif self.path.startswith("/trickle200") or self.path.startswith("/trickle503"):
+            status = "200 OK" if self.path.startswith("/trickle200") else "503 Service Unavailable"
+            try:
+                self.wfile.write(f"HTTP/1.1 {status}\r\n".encode())
+                self.wfile.flush()
+                for i in range(10):
+                    time.sleep(0.4)
+                    self.wfile.write(f"X-Pad-{i}: ok\r\n".encode())
+                    self.wfile.flush()
+                self.wfile.write(b"Content-Length: 2\r\n\r\nok")
+                self.wfile.flush()
+            except OSError:
+                pass
         else:
             self.send_response(404); self.end_headers()
     def log_message(self, *args): pass
@@ -659,12 +672,17 @@ def run_case(prefix, wait_sec, expect_reachable, max_wall_sec):
     assert elapsed <= max_wall_sec, f"{prefix}: wall time {elapsed:.2f}s exceeded {max_wall_sec}s"
     return elapsed
 
-# Measure warm Ansible baseline on the quick flaky-to-200 case, then verify strict budgets on 503 and slow.
+# Measure warm Ansible baseline on the quick flaky-to-200 case, then verify strict budgets on 503, slow, and trickling headers.
 e_flaky = run_case("flaky", 5, True, 4.5)
 e_503 = run_case("503", 3, False, 4.8)
 e_slow = run_case("slow", 2, False, 3.8)
-print(f"health-wait timings: flaky={e_flaky:.2f}s (200), 503={e_503:.2f}s (budget 3s), slow={e_slow:.2f}s (budget 2s)")
+e_trickle503 = run_case("trickle503", 2, False, 3.8)
+e_trickle200 = run_case("trickle200", 2, False, 3.8)
+print(
+    f"health-wait timings: flaky={e_flaky:.2f}s (200), 503={e_503:.2f}s (3s), "
+    f"slow={e_slow:.2f}s (2s), trickle503={e_trickle503:.2f}s (2s), trickle200={e_trickle200:.2f}s (2s)"
+)
 PY
-pass "post-restart health wait enforces wall-clock deadline on 503 and slow endpoints"
+pass "post-restart health wait enforces wall-clock deadline on 503, slow, and trickling-header endpoints"
 
 echo "PASSED: $checks checks"
