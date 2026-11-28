@@ -23,8 +23,11 @@ queues:
     - name: t3code
       max_concurrency: 1
 
-# Workspaces reach Dagu through internal Caddy/mTLS and local automation
-# reconciles notification routes over loopback; disable builtin login by
-# default. Override with dagu_auth_mode in a fork's vars.yml if needed.
+# Local failure-triage reconciliation calls Dagu over loopback; disable builtin
+# login by default as approved for workspaces. Note that workspace-template
+# binds Dagu to 0.0.0.0:8080 so host Caddy can proxy workflows.<domain>, which
+# also exposes port 8080 without Dagu auth on the shared homelab Docker network.
+# Override dagu_auth_mode (and set dagu_triage_auth_vault_path if triage stays
+# enabled) in fork/vars.yml when authentication is required.
 auth:
   mode: {{ dagu_auth_mode | default('none') }}

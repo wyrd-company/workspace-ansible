@@ -11,8 +11,9 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 tmp="$(mktemp -d /tmp/agent.XXXXXXXX)"
 pid=""
 wh_pid=""
+extra_pids=()
 cleanup() {
-    for p in "${pid:-}" "${wh_pid:-}"; do
+    for p in "${pid:-}" "${wh_pid:-}" "${extra_pids[@]:-}"; do
         if [ -n "$p" ]; then
             kill "$p" 2>/dev/null || true
             wait "$p" 2>/dev/null || true
@@ -362,17 +363,32 @@ set -e
 grep -Fq "HTTP 401" <<<"$unauth_err" || fail "expected HTTP 401 message: $unauth_err"
 pass "authenticated Dagu rejects unauthenticated reconcile cleanly"
 
-# With Wyrwood (stubbed bao) returning admin username/password, login + reconcile + audit succeed.
+# With Wyrwood (stubbed bao) returning admin username/password, render a fork overlay
+# combining dagu_auth_mode: builtin + dagu_triage_enabled: true + dagu_triage_auth_vault_path
+# and verify end-to-end login + reconcile + audit using the rendered triage.json.
+cat >"$tmp/play/fork/vars.yml" <<YAML
+dagu_auth_mode: builtin
+dagu_triage_enabled: true
+dagu_triage_dagu_url: http://127.0.0.1:$port2
+dagu_triage_auth_vault_path: kv/workspace/dagu/admin
+dagu_triage_state_dir: $tmp/state2
+YAML
+ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_INVENTORY_UNPARSED_WARNING=False \
+    ansible-playbook "$tmp/play/play.yml" >/dev/null
+grep -Eq '^[[:space:]]+mode:[[:space:]]*builtin$' "$dagu_cfg" || fail "builtin+triage fork overlay failed to render auth.mode: builtin"
+[ "$(jq -r '.enabled' "$rendered")" = "true" ] || fail "builtin+triage fork overlay enabled mismatch"
+[ "$(jq -r '.dagu_auth_vault_path' "$rendered")" = "kv/workspace/dagu/admin" ] || fail "builtin+triage fork overlay vault path mismatch"
+
 cat >"$tmp/stubs/bao" <<'SH'
 #!/usr/bin/env bash
 printf '{"data":{"data":{"username":"admin","password":"TestAdminPassword123!"}}}\n'
 SH
 chmod +x "$tmp/stubs/bao"
-auth_out=$(PATH="$tmp/stubs:$PATH" python3 "$reconcile" --config "$tmp/triage2.json")
+auth_out=$(PATH="$tmp/stubs:$PATH" python3 "$reconcile" --config "$rendered")
 [ "$(jq -r '.ok' <<<"$auth_out")" = "true" ] || fail "authenticated reconcile failed: $auth_out"
-auth_audit=$(PATH="$tmp/stubs:$PATH" python3 "$reconcile" --config "$tmp/triage2.json" --audit)
+auth_audit=$(PATH="$tmp/stubs:$PATH" python3 "$reconcile" --config "$rendered" --audit)
 [ "$(jq -r '.ok' <<<"$auth_audit")" = "true" ] || fail "authenticated audit failed: $auth_audit"
-pass "authenticated Dagu reconciles and audits using Wyrwood admin credentials"
+pass "fork overlay (auth.mode: builtin + triage enabled + vault path) reconciles and audits cleanly"
 
 # ---------------------------------------------------------------------------
 # 4. Partial provisioning failure still records ownership so disabled Ansible rolls back
@@ -454,5 +470,201 @@ PATH="$tmp/stubs:$PATH" ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_INVENTORY_UNPARS
 curl -fsS "http://127.0.0.1:$port2/api/v1/notification-channels/$partial_ch" \
     -H "Authorization: Bearer $admin_tok" | jq -e '.enabled == false' >/dev/null || fail "partially provisioned channel stayed enabled after disabled-mode rollback"
 pass "partial provisioning records ownership before mutation and disabled Ansible rolls it back cleanly"
+
+kill "$pid"; wait "$pid" 2>/dev/null || true; pid=""
+kill "$wh_pid"; wait "$wh_pid" 2>/dev/null || true; wh_pid=""
+
+# ---------------------------------------------------------------------------
+# 5. Restart task: error propagation, down-service skip, and live s6-svc -wr PID swap
+# ---------------------------------------------------------------------------
+# 5a. Failing s6-svc must fail the Ansible task (rc != 0) and never report changed=true.
+mkdir -p "$tmp/s6-fail-bin"
+cat >"$tmp/s6-fail-bin/s6-svok" <<'SH'
+#!/usr/bin/env bash
+exit 0
+SH
+cat >"$tmp/s6-fail-bin/s6-svstat" <<'SH'
+#!/usr/bin/env bash
+echo true
+SH
+cat >"$tmp/s6-fail-bin/s6-svc" <<'SH'
+#!/usr/bin/env bash
+echo "s6-svc simulated failure" >&2
+exit 111
+SH
+chmod +x "$tmp/s6-fail-bin/"*
+
+"$(head -1 "$(command -v ansible-playbook)" | sed 's/^#! *//')" -I - "$root/container.yml" "$tmp" <<'PY'
+import sys, yaml
+src, tmp = sys.argv[1:]
+play = yaml.safe_load(open(src))[0]
+root_block = next(t for t in play["tasks"] if t["name"] == "Apply system-wide configurations as root")
+restart_task = next(t for t in root_block["block"] if t.get("name") == "Restart dagu when its server configuration changed")
+
+def write_play(out_path, cmd_prefix, svc_dir):
+    t = yaml.safe_load(yaml.safe_dump(restart_task))
+    t["ansible.builtin.shell"]["cmd"] = (
+        t["ansible.builtin.shell"]["cmd"]
+        .replace("/command/", cmd_prefix + "/")
+        .replace("/run/service/dagu", svc_dir)
+    )
+    out = [{
+        "name": "restart-test",
+        "hosts": "localhost",
+        "connection": "local",
+        "gather_facts": False,
+        "vars": {
+            "rendered_templates": {"results": [{"changed": True, "dest": "/etc/dagu/config.yml"}]}
+        },
+        "tasks": [t],
+    }]
+    open(out_path, "w").write(yaml.safe_dump(out))
+
+write_play(f"{tmp}/restart-fail.yml", f"{tmp}/s6-fail-bin", f"{tmp}/fake-svc")
+write_play(f"{tmp}/restart-live.yml", "/command", f"{tmp}/live-s6-svc")
+PY
+
+set +e
+fail_out=$(ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_INVENTORY_UNPARSED_WARNING=False \
+    ansible-playbook "$tmp/restart-fail.yml" 2>&1)
+fail_rc=$?
+set -e
+[ "$fail_rc" -ne 0 ] || fail "restart task masked failing s6-svc: $fail_out"
+grep -Fq "failed=1" <<<"$fail_out" || fail "expected failed=1 in ansible output: $fail_out"
+grep -Fq "changed=0" <<<"$fail_out" || fail "failing s6-svc must not report changed: $fail_out"
+pass "restart task propagates s6-svc failure instead of reporting changed=true"
+
+# 5b. Real s6-supervise: down service is skipped cleanly; up service swaps PID before task returns.
+mkdir -p "$tmp/live-s6-svc"
+touch "$tmp/live-s6-svc/down"
+cat >"$tmp/live-s6-svc/run" <<'SH'
+#!/bin/sh
+trap 'sleep 0.3; exit 0' TERM
+while true; do sleep 0.1; done
+SH
+chmod +x "$tmp/live-s6-svc/run"
+
+/command/s6-supervise "$tmp/live-s6-svc" >/dev/null 2>&1 &
+sup_pid=$!
+extra_pids+=("$sup_pid")
+for _ in $(seq 1 40); do
+    if /command/s6-svok "$tmp/live-s6-svc" 2>/dev/null; then break; fi
+    sleep 0.05
+done
+
+down_out=$(ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_INVENTORY_UNPARSED_WARNING=False \
+    ansible-playbook "$tmp/restart-live.yml")
+grep -Fq "changed=0" <<<"$down_out" || fail "supervised-but-down service should not restart: $down_out"
+
+/command/s6-svc -u "$tmp/live-s6-svc"
+pid_before=""
+for _ in $(seq 1 40); do
+    pid_before=$(/command/s6-svstat -p "$tmp/live-s6-svc" 2>/dev/null || true)
+    if [[ "$pid_before" =~ ^[0-9]+$ ]]; then break; fi
+    sleep 0.05
+done
+[ -n "$pid_before" ] || fail "failed to start test s6 service"
+
+up_out=$(ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_INVENTORY_UNPARSED_WARNING=False \
+    ansible-playbook "$tmp/restart-live.yml")
+pid_after=$(/command/s6-svstat -p "$tmp/live-s6-svc")
+grep -Fq "changed=1" <<<"$up_out" || fail "running s6 service restart did not report changed=1: $up_out"
+[ "$pid_before" != "$pid_after" ] || fail "s6-svc -wr returned before PID changed ($pid_before == $pid_after)"
+/command/s6-svc -dx "$tmp/live-s6-svc" || true
+wait "$sup_pid" 2>/dev/null || true
+pass "restart task skips down service and confirms process replacement via s6-svc -wr"
+
+# ---------------------------------------------------------------------------
+# 6. Post-restart health wait enforces a single wall-clock deadline
+# ---------------------------------------------------------------------------
+"$(head -1 "$(command -v ansible-playbook)" | sed 's/^#! *//')" -I - "$root/container.yml" "$tmp" <<'PY'
+import sys, yaml
+src, tmp = sys.argv[1:]
+play = yaml.safe_load(open(src))[0]
+vscode_block = next(t for t in play["tasks"] if t["name"] == "Apply system-wide configurations as vscode")
+names = {
+    "Wait for restarted local Dagu server to become healthy",
+    "Check whether local Dagu server is reachable",
+    "Record Dagu reachability status",
+}
+selected = [t for t in vscode_block["block"] if t.get("name") in names]
+selected.append({
+    "name": "Write reachability result",
+    "ansible.builtin.copy": {
+        "content": "{{ dagu_reachable | to_json }}",
+        "dest": "{{ result_file }}",
+    },
+})
+out = [{
+    "name": "health-wait-test",
+    "hosts": "localhost",
+    "connection": "local",
+    "gather_facts": False,
+    "vars": {
+        "dagu_restarted": {"changed": True},
+    },
+    "tasks": selected,
+}]
+open(f"{tmp}/health-wait.yml", "w").write(yaml.safe_dump(out))
+PY
+
+health_port=$((18600 + RANDOM % 1000))
+python3 - "$health_port" <<'PY' &
+import http.server, sys, time
+port = int(sys.argv[1])
+flaky_calls = {"n": 0}
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path.startswith("/503"):
+            self.send_response(503); self.end_headers(); self.wfile.write(b"unavailable")
+        elif self.path.startswith("/slow"):
+            time.sleep(5)
+            try:
+                self.send_response(503); self.end_headers()
+            except OSError:
+                pass
+        elif self.path.startswith("/flaky"):
+            flaky_calls["n"] += 1
+            if flaky_calls["n"] == 1:
+                self.send_response(503); self.end_headers()
+            else:
+                self.send_response(200); self.end_headers(); self.wfile.write(b"ok")
+        else:
+            self.send_response(404); self.end_headers()
+    def log_message(self, *args): pass
+http.server.ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
+PY
+health_pid=$!
+extra_pids+=("$health_pid")
+sleep 0.2
+
+python3 - "$tmp/health-wait.yml" "$health_port" "$tmp" <<'PY'
+import json, os, subprocess, sys, time
+play, port, tmp = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+env = dict(os.environ, ANSIBLE_LOCALHOST_WARNING="False", ANSIBLE_INVENTORY_UNPARSED_WARNING="False")
+
+def run_case(prefix, wait_sec, expect_reachable, max_wall_sec):
+    res_file = f"{tmp}/reach-{prefix}.json"
+    t0 = time.monotonic()
+    r = subprocess.run(
+        ["ansible-playbook", play,
+         "-e", f"dagu_triage_dagu_url=http://127.0.0.1:{port}/{prefix}",
+         "-e", f"dagu_restart_wait_sec={wait_sec}",
+         "-e", f"result_file={res_file}"],
+        env=env, capture_output=True, text=True, check=True,
+    )
+    elapsed = time.monotonic() - t0
+    val = json.loads(open(res_file).read())
+    assert val is expect_reachable, f"{prefix}: expected dagu_reachable={expect_reachable}, got {val}"
+    assert elapsed <= max_wall_sec, f"{prefix}: wall time {elapsed:.2f}s exceeded {max_wall_sec}s"
+    return elapsed
+
+# Measure warm Ansible baseline on the quick flaky-to-200 case, then verify strict budgets on 503 and slow.
+e_flaky = run_case("flaky", 5, True, 4.5)
+e_503 = run_case("503", 3, False, 4.8)
+e_slow = run_case("slow", 2, False, 3.8)
+print(f"health-wait timings: flaky={e_flaky:.2f}s (200), 503={e_503:.2f}s (budget 3s), slow={e_slow:.2f}s (budget 2s)")
+PY
+pass "post-restart health wait enforces wall-clock deadline on 503 and slow endpoints"
 
 echo "PASSED: $checks checks"

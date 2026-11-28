@@ -132,18 +132,37 @@ upstream never commits to; see [docs/fork-overlay.md](docs/fork-overlay.md).
 ## Dagu failure triage
 
 The playbook configures Dagu with `auth.mode: none` by default (overrideable via
-`dagu_auth_mode`, restarting `/run/service/dagu` when `/etc/dagu/config.yml`
-changes), renders `/etc/dagu/triage.json` (from `dagu_triage_*` variables,
-enabled by default; set `dagu_triage_enabled: false` to roll back), installs
-`/usr/local/bin/dagu-triage-hook` and `/usr/local/bin/dagu-triage-reconcile`,
-creates persistent incident state under `~/.local/share/dagu/triage-state`,
-and (when enabled) deploys a scheduled recovery DAG under
-`/workflows/local/dags/_managed/dagu-triage-recover.yml` (git-excluded via
-`info/exclude`), registers `/workflows/local` as a T3 Code project through
-`ensure-t3-project`, and reconciles Dagu's built-in notification command
-channel and routes across the global route set, non-inheriting workspace route
-sets, and per-DAG notification overrides while preserving existing
+`dagu_auth_mode`, restarting `/run/service/dagu` via `s6-svc -wr` when
+`/etc/dagu/config.yml` changes), renders `/etc/dagu/triage.json` (from
+`dagu_triage_*` variables, enabled by default; set `dagu_triage_enabled: false`
+to roll back), installs `/usr/local/bin/dagu-triage-hook` and
+`/usr/local/bin/dagu-triage-reconcile`, creates persistent incident state under
+`~/.local/share/dagu/triage-state`, and (when enabled) deploys a scheduled
+recovery DAG under `/workflows/local/dags/_managed/dagu-triage-recover.yml`
+(git-excluded via `info/exclude`), registers `/workflows/local` as a T3 Code
+project through `ensure-t3-project`, and reconciles Dagu's built-in notification
+command channel and routes across the global route set, non-inheriting workspace
+route sets, and per-DAG notification overrides while preserving existing
 destinations.
+
+Note on authentication and network exposure: `workspace-template` starts Dagu
+bound to `0.0.0.0:8080` on the shared `homelab` Docker network so host Caddy can
+proxy `workflows.<domain>`. With `auth.mode: none`, direct connections to port
+`8080` on that Docker network bypass Dagu login. Forks that restore builtin
+authentication while keeping triage enabled must also set
+`dagu_triage_auth_vault_path` in `fork/vars.yml` (it defaults to empty under
+`auth.mode: none`, so leaving it unset causes `dagu-triage-reconcile` to fail
+with HTTP 401):
+
+```yaml
+# fork/vars.yml
+dagu_auth_mode: builtin
+dagu_triage_enabled: true
+dagu_triage_auth_vault_path: kv/workspace/dagu/admin
+```
+
+The secret at `dagu_triage_auth_vault_path` (read on demand through Wyrwood)
+must provide `username` and `password` (or a `token`).
 
 `dagu-triage-reconcile --audit` checks coverage across every effective scope
 (including both DAG-wide and subscription event filters) and `--notify-on-gap`
@@ -156,7 +175,9 @@ start, and ongoing route drift is surfaced automatically. Disabling
 command channel only when triage was provisioned here (via
 `triage-state/provisioned.json`), retaining incident state, inline target
 secrets, and unrelated notification configuration untouched.
-`tests/dagu-failure-triage.sh` verifies template rendering, fork overrides,
-reconciliation, secret preservation against a live webhook receiver, silenced
-route preservation, coverage audits, first-boot maintenance, and both
+`tests/dagu-failure-triage.sh` verifies template rendering, fork overrides
+(including `auth.mode: builtin` with triage enabled and Wyrwood credentials),
+s6 restart confirmation and error propagation, bounded post-restart health
+waits, reconciliation, secret preservation against a live webhook receiver,
+silenced route preservation, coverage audits, first-boot maintenance, and both
 unauthenticated and authenticated (`auth.mode: builtin`) Dagu 2.27 instances.

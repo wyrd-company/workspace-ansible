@@ -137,13 +137,19 @@
 
         # Dagu reads /etc/dagu/config.yml only at startup; queued runs execute in detached
         # subprocesses, so restarting the supervised server does not interrupt ansible-sync.
-        # At container startup dagu is not running yet (it waits for ansible-setup), so check s6-svok.
+        # At container startup dagu is not running yet (it waits for ansible-setup), so check
+        # both supervision and running state; -wr waits for s6 to replace the process before
+        # any subsequent health probe runs.
         - name: Restart dagu when its server configuration changed
           ansible.builtin.shell:
             cmd: |
+              set -eu
               if /command/s6-svok /run/service/dagu; then
-                /command/s6-svc -r /run/service/dagu
-                echo restarted
+                dagu_up="$(/command/s6-svstat -o up /run/service/dagu)"
+                if [ "$dagu_up" = "true" ]; then
+                  /command/s6-svc -wr -T 15000 -r /run/service/dagu
+                  echo restarted
+                fi
               fi
           register: dagu_restarted
           changed_when: "'restarted' in (dagu_restarted.stdout | default(''))"
@@ -461,15 +467,36 @@
 
         - name: Wait for restarted local Dagu server to become healthy
           when: dagu_restarted is defined and (dagu_restarted.changed | default(false))
-          ansible.builtin.uri:
-            url: "{{ (dagu_triage_dagu_url | default('http://127.0.0.1:8080')) }}/api/v1/health"
-            status_code: 200
-            timeout: 3
+          ansible.builtin.command:
+            argv:
+              - python3
+              - -c
+              - |
+                import sys, time, urllib.error, urllib.request
+                url = sys.argv[1]
+                budget = max(0.1, float(sys.argv[2]))
+                deadline = time.monotonic() + budget
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        print("unreachable")
+                        raise SystemExit(0)
+                    try:
+                        with urllib.request.urlopen(url, timeout=min(2.0, remaining)) as resp:
+                            if resp.status == 200:
+                                print("healthy")
+                                raise SystemExit(0)
+                    except (urllib.error.URLError, OSError, TimeoutError):
+                        pass
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        print("unreachable")
+                        raise SystemExit(0)
+                    time.sleep(min(0.5, remaining))
+              - "{{ (dagu_triage_dagu_url | default('http://127.0.0.1:8080')) }}/api/v1/health"
+              - "{{ dagu_restart_wait_sec | default(15) }}"
           register: dagu_health_restarted
-          retries: 15
-          delay: 1
-          until: (dagu_health_restarted.status | default(0)) == 200
-          failed_when: false
+          changed_when: false
 
         - name: Check whether local Dagu server is reachable
           when: dagu_restarted is not defined or not (dagu_restarted.changed | default(false))
@@ -483,7 +510,7 @@
         - name: Record Dagu reachability status
           ansible.builtin.set_fact:
             dagu_reachable: >-
-              {{ ((dagu_health_restarted.status | default(0)) == 200)
+              {{ ((dagu_health_restarted.stdout | default('') | trim) == 'healthy')
                  or ((dagu_health_check.status | default(0)) == 200) }}
 
         - name: Check for Dagu failure triage provisioning marker when disabled (for rollback)
