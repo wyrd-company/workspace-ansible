@@ -145,17 +145,24 @@ command channel and routes across the global route set, non-inheriting workspace
 route sets, and per-DAG notification overrides while preserving existing
 destinations.
 
-Note on authentication and network isolation: workspace-template binds Dagu to
-`127.0.0.1:8080` so other containers on the shared `homelab` Docker network
-cannot reach Dagu directly. This playbook deploys an in-container Caddy mTLS
-proxy at `/etc/caddy/system.d/dagu-proxy.caddy` (port `18080`, using a local
-self-signed server certificate at `/etc/caddy/dagu-proxy.{crt,key}`) that
-requires a client certificate signed by
-`/usr/local/share/ca-certificates/homelab-root.crt` whose DNS SAN matches
-`edge.homelab.internal` (overrideable via `dagu_proxy_*` variables), forwarding
-verified requests from host Caddy (which enforces Pocket ID OIDC login) to
-`127.0.0.1:8080`. Containers built before that `workspace-template` update
-still bind `0.0.0.0:8080` until rebuilt. Forks that restore builtin
+Note on authentication and network isolation: `workspace-template` binds Dagu
+to `127.0.0.1:8080` so other containers on the shared `homelab` Docker network
+cannot reach Dagu directly. This playbook checks `/usr/local/bin/dagu-service`
+and defaults Dagu to `auth.mode: none` (and enables failure triage by default)
+**only** when Dagu binds loopback (`127.0.0.1`, `localhost`, or `::1`).
+Pre-rebuild containers that still bind `0.0.0.0:8080` automatically keep
+`auth.mode: builtin` (and keep triage disabled unless `dagu_triage_auth_vault_path`
+or `dagu_triage_enabled` is explicitly configured), so merging this playbook
+before rebuilding workspaces never removes authentication from a `0.0.0.0:8080`
+listener. Meanwhile, this playbook deploys an in-container Caddy mTLS proxy at
+`/etc/caddy/system.d/dagu-proxy.caddy` (port `18080`, using a local self-signed
+server certificate at `/etc/caddy/dagu-proxy.{crt,key}`) that requires a client
+certificate signed by `/usr/local/share/ca-certificates/homelab-root.crt` whose
+DNS SAN matches `edge.homelab.internal` (overrideable via `dagu_proxy_*`
+variables), forwarding verified requests from host Caddy (which enforces Pocket
+ID OIDC login) to `127.0.0.1:8080`. Safe rollout order: deploy host Caddy
+`roles/edge` (`thelangleys/homelab`), then merge/sync `workspace-ansible`, then
+rebuild workspaces with updated `workspace-template`. Forks that restore builtin
 authentication while keeping triage enabled must also set
 `dagu_triage_auth_vault_path` in `fork/vars.yml` (it defaults to empty under
 `auth.mode: none`, so leaving it unset causes `dagu-triage-reconcile` to fail

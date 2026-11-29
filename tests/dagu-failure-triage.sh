@@ -28,11 +28,13 @@ checks=0
 pass() { checks=$((checks + 1)); echo "ok   $*"; }
 
 # ---------------------------------------------------------------------------
-# 1. Template rendering (default + fork overlay override)
+# 1. Template rendering (legacy 0.0.0.0 vs loopback 127.0.0.1 + fork overlay override)
 # ---------------------------------------------------------------------------
 mkdir -p "$tmp/play/templates/etc/dagu" "$tmp/etc" "$tmp/out"
 cp "$root/templates/etc/dagu/triage.json.j2" "$root/templates/etc/dagu/config.yml.j2" "$tmp/play/templates/etc/dagu/"
-printf 'workspace: toolchain\nname: Toolchain\norg: wyrd-company\n' >"$tmp/etc/config.yml"
+printf 'workspace: toolchain\nname: Toolchain\norg: wyrd-company\ndomain_name: toolchain.wyrd.internal\n' >"$tmp/etc/config.yml"
+printf '#!/usr/bin/env bash\nexec /usr/local/bin/dagu start-all --host 0.0.0.0 --port 8080 --config /etc/dagu/config.yml "$@"\n' >"$tmp/dagu-service-legacy"
+printf '#!/usr/bin/env bash\nexec /usr/local/bin/dagu start-all --host 127.0.0.1 --port 8080 --config /etc/dagu/config.yml "$@"\n' >"$tmp/dagu-service-loopback"
 
 "$(head -1 "$(command -v ansible-playbook)" | sed 's/^#! *//')" -I - "$root/container.yml" "$tmp" <<'PY'
 import sys, yaml
@@ -59,23 +61,32 @@ body = body.replace("/etc/{{", tmp + "/out/etc/{{").replace('"/etc/{{', '"' + tm
 open(tmp + "/play/play.yml", "w").write(body)
 PY
 
-ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_INVENTORY_UNPARSED_WARNING=False \
-    ansible-playbook "$tmp/play/play.yml" >/dev/null
-
 rendered="$tmp/out/etc/dagu/triage.json"
 dagu_cfg="$tmp/out/etc/dagu/config.yml"
+
+# 1a. Legacy 0.0.0.0 container MUST retain auth.mode: builtin and keep triage off by default.
+ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_INVENTORY_UNPARSED_WARNING=False \
+    ansible-playbook "$tmp/play/play.yml" -e "dagu_service_script=$tmp/dagu-service-legacy" >/dev/null
 [ -f "$rendered" ] || fail "triage.json was not rendered"
 [ -f "$dagu_cfg" ] || fail "dagu config.yml was not rendered"
-grep -Eq '^[[:space:]]+mode:[[:space:]]*none$' "$dagu_cfg" || fail "default dagu auth.mode must be none"
-[ "$(jq -r '.enabled' "$rendered")" = "true" ] || fail "default enabled must be true"
+grep -Eq '^[[:space:]]+mode:[[:space:]]*builtin$' "$dagu_cfg" || fail "legacy 0.0.0.0 container must keep auth.mode: builtin"
+[ "$(jq -r '.enabled' "$rendered")" = "false" ] || fail "legacy 0.0.0.0 container must keep triage disabled by default"
+pass "legacy 0.0.0.0 dagu-service keeps auth.mode: builtin and triage disabled by default"
+
+# 1b. Rebuilt loopback 127.0.0.1 container defaults to auth.mode: none and triage enabled.
+ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_INVENTORY_UNPARSED_WARNING=False \
+    ansible-playbook "$tmp/play/play.yml" -e "dagu_service_script=$tmp/dagu-service-loopback" >/dev/null
+grep -Eq '^[[:space:]]+mode:[[:space:]]*none$' "$dagu_cfg" || fail "loopback dagu auth.mode must be none"
+[ "$(jq -r '.enabled' "$rendered")" = "true" ] || fail "loopback default enabled must be true"
 [ "$(jq -r '.command_timeout_sec' "$rendered")" = "25" ] || fail "default command_timeout_sec must be 25"
 [ "$(jq -r '.dagu_auth_vault_path' "$rendered")" = "" ] || fail "default dagu_auth_vault_path must be empty"
+[ "$(jq -r '.dagu_public_url' "$rendered")" = "https://workflows.toolchain.wyrd.internal" ] || fail "dagu_public_url mismatch"
 [ "$(jq -r '.workspace' "$rendered")" = "toolchain" ] || fail "workspace mismatch"
 [ "$(jq -r '.t3_provider' "$rendered")" = "codex" ] || fail "provider mismatch"
 [ "$(jq -r '.t3_model' "$rendered")" = "gpt-6.1-terra" ] || fail "model mismatch"
 [ "$(jq -r '.t3_options[0]' "$rendered")" = "reasoningEffort=high" ] || fail "reasoning option mismatch"
 [ "$(jq -r '.t3_project' "$rendered")" = "/workflows/local" ] || fail "default project mismatch"
-pass "template default rendering (auth.mode: none + triage enabled)"
+pass "loopback 127.0.0.1 template default rendering (auth.mode: none + triage enabled)"
 
 mkdir -p "$tmp/play/fork"
 cat >"$tmp/play/fork/vars.yml" <<'YAML'
@@ -693,24 +704,25 @@ if command -v caddy >/dev/null 2>&1; then
     cp "$root/templates/dagu-proxy.caddy.j2" "$tmp/mtls/play/templates/"
     cat >"$tmp/mtls/etc/caddy/Caddyfile" <<CADDY
 {
-	admin off
+	admin unix/$tmp/mtls/admin.sock
 }
 
 import $tmp/mtls/etc/caddy/system.d/*.caddy
 CADDY
 
-    # Create test homelab CA and client certificates (valid single-SAN, valid multi-SAN, other, suffix spoof, prefix spoof).
+    # Create test homelab CA and client certificates (single-SAN, multi-SAN, other, suffix/prefix/space spoofs).
     /usr/bin/openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
         -keyout "$tmp/mtls/ca.key" -out "$tmp/mtls/ca.crt" -days 1 -nodes \
         -subj "/CN=Test Homelab Root CA" >/dev/null 2>&1
     for spec in \
-        "edge:DNS:edge.homelab.internal" \
-        "edge_multi:DNS:ingress.homelab.internal,DNS:edge.homelab.internal" \
-        "other:DNS:other.homelab.internal" \
-        "suffix_spoof:DNS:badedge.homelab.internal" \
-        "prefix_spoof:DNS:edge.homelab.internal.evil"; do
-        cname="${spec%%:*}"
-        csan="${spec#*:}"
+        'edge|DNS:edge.homelab.internal' \
+        'edge_multi|DNS:ingress.homelab.internal,DNS:edge.homelab.internal' \
+        'other|DNS:other.homelab.internal' \
+        'suffix_spoof|DNS:badedge.homelab.internal' \
+        'prefix_spoof|DNS:edge.homelab.internal.evil' \
+        'space_spoof|DNS:"evil edge.homelab.internal"'; do
+        cname="${spec%%|*}"
+        csan="${spec#*|}"
         printf 'subjectAltName=%s\nextendedKeyUsage=clientAuth\n' "$csan" >"$tmp/mtls/$cname.ext"
         /usr/bin/openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
             -keyout "$tmp/mtls/$cname.key" -out "$tmp/mtls/$cname.csr" -nodes \
@@ -750,6 +762,7 @@ names = {
     "Ensure self-signed TLS certificate exists for Dagu mTLS proxy",
     "Deploy Caddy mTLS proxy snippet for Dagu",
     "Remove Caddy mTLS proxy snippet for Dagu when disabled",
+    "Reload caddy when its configuration changed",
 }
 selected = []
 for t in root_block["block"]:
@@ -771,6 +784,8 @@ out = [{
         "dagu_proxy_cert_file": f"{tmp}/mtls/etc/caddy/dagu-proxy.crt",
         "dagu_proxy_key_file": f"{tmp}/mtls/etc/caddy/dagu-proxy.key",
         "dagu_proxy_client_ca_file": f"{tmp}/mtls/ca.crt",
+        "caddy_config_file": f"{tmp}/mtls/etc/caddy/Caddyfile",
+        "caddy_admin_socket": f"{tmp}/mtls/admin.sock",
         "dagu_triage_dagu_url": f"http://127.0.0.1:{dagu_port}",
     },
     "tasks": selected,
@@ -789,11 +804,16 @@ PY
         ansible-playbook "$tmp/mtls/play/play.yml")
     grep -Fq "changed=0" <<<"$idem_out" || fail "dagu mTLS proxy tasks not idempotent: $idem_out"
 
-    # Validate and start workspace Caddy + simulated host edge Caddy using the workspace_dagu transport.
+    # Validate and start workspace Caddy (with live admin socket) + simulated host edge Caddy.
     caddy validate --config "$tmp/mtls/etc/caddy/Caddyfile" --adapter caddyfile >/dev/null 2>&1 || fail "rendered dagu-proxy.caddy failed caddy validate"
     caddy run --config "$tmp/mtls/etc/caddy/Caddyfile" --adapter caddyfile >"$tmp/mtls/ws-caddy.log" 2>&1 &
     ws_caddy_pid=$!
     extra_pids+=("$ws_caddy_pid")
+    for _ in $(seq 1 40); do
+        if [ -S "$tmp/mtls/admin.sock" ]; then break; fi
+        sleep 0.1
+    done
+    [ -S "$tmp/mtls/admin.sock" ] || fail "workspace Caddy admin socket did not appear"
 
     cat >"$tmp/mtls/edge.Caddyfile" <<CADDY
 {
@@ -838,8 +858,8 @@ CADDY
     set -e
     [ "$nocert_rc" -ne 0 ] || fail "unauthenticated TLS request without client cert was accepted!"
 
-    # 4. Wrong SAN and prefix/suffix spoofed SANs signed by the same CA -> HTTP 403.
-    for bad in other suffix_spoof prefix_spoof; do
+    # 4. Wrong SAN and prefix/suffix/space spoofed SANs signed by the same CA -> HTTP 403.
+    for bad in other suffix_spoof prefix_spoof space_spoof; do
         bad_code=$(curl -sk -o /dev/null -w '%{http_code}' \
             --resolve "dagu-proxy.local:$proxy_mtls_port:127.0.0.1" \
             --cert "$tmp/mtls/$bad.crt" --key "$tmp/mtls/$bad.key" \
@@ -847,12 +867,34 @@ CADDY
         [ "$bad_code" = "403" ] || fail "client cert $bad expected 403, got $bad_code"
     done
 
-    # 5. Disabling dagu_proxy_enabled removes dagu-proxy.caddy cleanly.
+    # 5. Mismatched cert/key pair is detected, regenerated, and activated via forced Caddy reload (serial changes over TLS).
+    serial_before=$(/usr/bin/openssl s_client -connect "127.0.0.1:$proxy_mtls_port" -servername dagu-proxy.local \
+        -cert "$tmp/mtls/edge.crt" -key "$tmp/mtls/edge.key" </dev/null 2>/dev/null \
+        | /usr/bin/openssl x509 -noout -serial)
+    [ -n "$serial_before" ] || fail "failed to read served TLS certificate serial before rotation"
+    # Replace private key with an unrelated valid ECDSA key so cert and key no longer match.
+    cp "$tmp/mtls/other.key" "$tmp/mtls/etc/caddy/dagu-proxy.key"
+    ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_INVENTORY_UNPARSED_WARNING=False \
+        ansible-playbook "$tmp/mtls/play/play.yml" >/dev/null
+    serial_after=$(/usr/bin/openssl s_client -connect "127.0.0.1:$proxy_mtls_port" -servername dagu-proxy.local \
+        -cert "$tmp/mtls/edge.crt" -key "$tmp/mtls/edge.key" </dev/null 2>/dev/null \
+        | /usr/bin/openssl x509 -noout -serial)
+    [ -n "$serial_after" ] || fail "failed to read served TLS certificate serial after rotation"
+    [ "$serial_before" != "$serial_after" ] || fail "forced Caddy reload did not activate rotated cert ($serial_before == $serial_after)"
+
+    # 6. Disabling dagu_proxy_enabled removes dagu-proxy.caddy AND reloads live Caddy so the listener stops serving.
     ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_INVENTORY_UNPARSED_WARNING=False \
         ansible-playbook "$tmp/mtls/play/play.yml" -e "dagu_proxy_enabled=false" >/dev/null
     [ ! -e "$tmp/mtls/etc/caddy/system.d/dagu-proxy.caddy" ] || fail "disabling dagu_proxy_enabled did not remove dagu-proxy.caddy"
+    set +e
+    curl -sk --resolve "dagu-proxy.local:$proxy_mtls_port:127.0.0.1" \
+        --cert "$tmp/mtls/edge.crt" --key "$tmp/mtls/edge.key" \
+        "https://dagu-proxy.local:$proxy_mtls_port/api/v1/health" >/dev/null 2>&1
+    disabled_rc=$?
+    set -e
+    [ "$disabled_rc" -ne 0 ] || fail "disabled mTLS proxy listener kept serving requests after reload!"
 
-    pass "in-container Caddy mTLS proxy allows edge.homelab.internal to loopback Dagu and rejects missing/wrong/spoofed certs"
+    pass "in-container Caddy mTLS proxy enforces typed SANs, repairs/reloads rotated certs, and shuts down live listener when disabled"
 fi
 
 echo "PASSED: $checks checks"

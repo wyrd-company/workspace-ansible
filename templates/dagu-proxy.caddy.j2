@@ -13,7 +13,7 @@ https://:{{ dagu_proxy_port | default(18080) }} {
 		}
 	}
 
-	@edge vars_regexp {http.request.tls.client.san.dns_names} (^|[\[\s]){{ dagu_proxy_allowed_client_san | default('edge.homelab.internal') | regex_escape }}([\s\]]|$)
+	@edge expression `{{ (dagu_proxy_allowed_client_san | default('edge.homelab.internal')) | to_json }} in {http.request.tls.client.san.dns_names}`
 
 	handle @edge {
 		map {http.request.header.X-Forwarded-Host} {dagu_upstream_host} {

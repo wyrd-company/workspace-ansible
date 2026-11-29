@@ -1,5 +1,5 @@
 {
-  "enabled": {{ dagu_triage_enabled | default(true) | bool | to_json }},
+  "enabled": {{ dagu_effective_triage_enabled | default(dagu_triage_enabled | default(false)) | bool | to_json }},
   "workspace": {{ workspace | to_json }},
   "dagu_config": {{ dagu_triage_dagu_config | default('/etc/dagu/config.yml') | to_json }},
   "dagu_url": {{ dagu_triage_dagu_url | default('http://127.0.0.1:8080') | to_json }},

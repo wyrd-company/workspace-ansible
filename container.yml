@@ -98,6 +98,30 @@
             mode: '0755'
           loop: "{{ etc_templates | dict2items | map(attribute='key') | map('dirname') | select | unique | sort }}"
 
+        # Only default Dagu to auth.mode: none (and auto-enable triage without
+        # Vault credentials) when the container's dagu-service binds loopback,
+        # so pre-rebuild 0.0.0.0:8080 containers never drop authentication on
+        # the shared Docker network.
+        - name: Check whether local Dagu service binds loopback
+          ansible.builtin.shell:
+            cmd: |
+              script="{{ dagu_service_script | default('/usr/local/bin/dagu-service') }}"
+              if [ -r "$script" ] && grep -v '^[[:space:]]*#' "$script" \
+                 | grep -Eq -- '(^|[[:space:]])(--host|-s)([[:space:]]+|=)(127\.0\.0\.1|localhost|::1)([[:space:]]|$)'; then
+                echo loopback
+              fi
+          register: dagu_service_bind_check
+          changed_when: false
+
+        - name: Record whether Dagu binds loopback and default triage eligibility
+          ansible.builtin.set_fact:
+            dagu_loopback_bound: "{{ 'loopback' in (dagu_service_bind_check.stdout | default('')) }}"
+            dagu_effective_triage_enabled: >-
+              {{ (dagu_triage_enabled | bool)
+                 if (dagu_triage_enabled is defined)
+                 else (('loopback' in (dagu_service_bind_check.stdout | default('')))
+                       or ((dagu_triage_auth_vault_path | default('')) | length > 0)) }}
+
         - name: Render and deploy templates to /etc
           ansible.builtin.template:
             src: "{{ item.value }}"
@@ -147,7 +171,8 @@
               key="{{ dagu_proxy_key_file | default('/etc/caddy/dagu-proxy.key') }}"
               if [ -s "$crt" ] && [ -s "$key" ] \
                  && /usr/bin/openssl x509 -checkend 2592000 -noout -in "$crt" >/dev/null 2>&1 \
-                 && /usr/bin/openssl pkey -in "$key" -noout >/dev/null 2>&1; then
+                 && /usr/bin/openssl pkey -in "$key" -noout >/dev/null 2>&1 \
+                 && [ "$(/usr/bin/openssl x509 -in "$crt" -pubkey -noout 2>/dev/null)" = "$(/usr/bin/openssl pkey -in "$key" -pubout 2>/dev/null)" ]; then
                 exit 0
               fi
               tmp="$(mktemp -d)"
@@ -190,14 +215,27 @@
 
         # Caddy watches /etc/caddy/system.d, but reloading explicitly covers containers
         # that hit inotify limits and skips older images without the system.d import.
+        # Force a reload when the mTLS cert/key changed on disk, since ordinary
+        # `caddy reload` skips reprovisioning when the adapted Caddyfile is unchanged.
         - name: Reload caddy when its configuration changed
           ansible.builtin.shell:
             cmd: |
-              if [ -S /run/caddy/admin.sock ] && grep -q '/etc/caddy/system\.d/' /etc/caddy/Caddyfile 2>/dev/null; then
-                /usr/local/bin/caddy-reload
+              set -eu
+              cfg="{{ caddy_config_file | default('/etc/caddy/Caddyfile') }}"
+              sock="{{ caddy_admin_socket | default('/run/caddy/admin.sock') }}"
+              if [ -S "$sock" ] && grep -q 'system\.d/' "$cfg" 2>/dev/null; then
+                caddy validate --config "$cfg" --adapter caddyfile
+                if [ -x /usr/local/bin/caddy-wait-for-dns ] && [ "$cfg" = "/etc/caddy/Caddyfile" ]; then
+                  /usr/local/bin/caddy-wait-for-dns
+                fi
+                if [ "{{ 'true' if (dagu_proxy_cert.changed | default(false)) else 'false' }}" = "true" ]; then
+                  caddy reload --force --config "$cfg" --adapter caddyfile --address "unix/$sock"
+                else
+                  caddy reload --config "$cfg" --adapter caddyfile --address "unix/$sock"
+                fi
               fi
           when: >-
-            (rendered_templates.results | selectattr('changed')
+            ((rendered_templates.results | default([])) | selectattr('changed')
              | map(attribute='dest') | select('match', '/etc/caddy/') | list | length > 0)
             or (dagu_proxy_cert.changed | default(false))
             or (dagu_proxy_caddy.changed | default(false))
@@ -499,27 +537,27 @@
             mode: '0644'
 
         - name: Ensure managed Dagu recovery directory exists
-          when: dagu_triage_enabled | default(true) | bool
+          when: dagu_effective_triage_enabled | default(dagu_triage_enabled | default(false)) | bool
           ansible.builtin.file:
             path: /workflows/local/dags/_managed
             state: directory
             mode: '0755'
 
         - name: Deploy scheduled Dagu triage recovery DAG when enabled
-          when: dagu_triage_enabled | default(true) | bool
+          when: dagu_effective_triage_enabled | default(dagu_triage_enabled | default(false)) | bool
           ansible.builtin.template:
             src: templates/dagu-triage-recover.yml.j2
             dest: /workflows/local/dags/_managed/dagu-triage-recover.yml
             mode: '0644'
 
         - name: Remove scheduled Dagu triage recovery DAG when disabled
-          when: not (dagu_triage_enabled | default(true) | bool)
+          when: not (dagu_effective_triage_enabled | default(dagu_triage_enabled | default(false)) | bool)
           ansible.builtin.file:
             path: /workflows/local/dags/_managed/dagu-triage-recover.yml
             state: absent
 
         - name: Check whether local T3 Code server is reachable for triage project registration
-          when: dagu_triage_enabled | default(true) | bool
+          when: dagu_effective_triage_enabled | default(dagu_triage_enabled | default(false)) | bool
           ansible.builtin.command:
             argv:
               - /usr/local/bin/ensure-t3-project
@@ -590,7 +628,7 @@
                  or ((dagu_health_check.status | default(0)) == 200) }}
 
         - name: Check for Dagu failure triage provisioning marker when disabled (for rollback)
-          when: not (dagu_triage_enabled | default(true) | bool) and dagu_reachable
+          when: not (dagu_effective_triage_enabled | default(dagu_triage_enabled | default(false)) | bool) and dagu_reachable
           ansible.builtin.stat:
             path: "{{ (dagu_triage_state_dir | default('/home/vscode/.local/share/dagu/triage-state')) }}/provisioned.json"
           register: dagu_triage_provisioned_marker
@@ -598,7 +636,7 @@
         - name: Reconcile Dagu failure triage notification routes
           when: >-
             dagu_reachable and
-            ((dagu_triage_enabled | default(true) | bool) or
+            ((dagu_effective_triage_enabled | default(dagu_triage_enabled | default(false)) | bool) or
              (dagu_triage_provisioned_marker.stat.exists | default(false)))
           ansible.builtin.command:
             argv:
