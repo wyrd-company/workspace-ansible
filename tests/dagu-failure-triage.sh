@@ -32,7 +32,7 @@ pass() { checks=$((checks + 1)); echo "ok   $*"; }
 # ---------------------------------------------------------------------------
 mkdir -p "$tmp/play/templates/etc/dagu" "$tmp/etc" "$tmp/out"
 cp "$root/templates/etc/dagu/triage.json.j2" "$root/templates/etc/dagu/config.yml.j2" "$tmp/play/templates/etc/dagu/"
-printf 'workspace: toolchain\nname: Toolchain\norg: wyrd-company\ndomain_name: toolchain.wyrd.internal\n' >"$tmp/etc/config.yml"
+printf 'workspace: demo\nname: Demo\norg: example-org\ndomain_name: demo.alpha.internal\n' >"$tmp/etc/config.yml"
 printf '#!/usr/bin/env bash\nexec /usr/local/bin/dagu start-all --host 0.0.0.0 --port 8080 --config /etc/dagu/config.yml "$@"\n' >"$tmp/dagu-service-legacy"
 printf '#!/usr/bin/env bash\nexec /usr/local/bin/dagu start-all --host 127.0.0.1 --port 8080 --config /etc/dagu/config.yml "$@"\n' >"$tmp/dagu-service-loopback"
 printf '#!/usr/bin/env bash\nexec /usr/local/bin/dagu start-all --host="::1" --port="52823" --config /etc/dagu/config.yml "$@"\n' >"$tmp/dagu-service-ipv6"
@@ -81,8 +81,8 @@ grep -Eq '^[[:space:]]+mode:[[:space:]]*none$' "$dagu_cfg" || fail "loopback dag
 [ "$(jq -r '.enabled' "$rendered")" = "true" ] || fail "loopback default enabled must be true"
 [ "$(jq -r '.command_timeout_sec' "$rendered")" = "25" ] || fail "default command_timeout_sec must be 25"
 [ "$(jq -r '.dagu_auth_vault_path' "$rendered")" = "" ] || fail "default dagu_auth_vault_path must be empty"
-[ "$(jq -r '.dagu_public_url' "$rendered")" = "https://workflows.toolchain.wyrd.internal" ] || fail "dagu_public_url mismatch"
-[ "$(jq -r '.workspace' "$rendered")" = "toolchain" ] || fail "workspace mismatch"
+[ "$(jq -r '.dagu_public_url' "$rendered")" = "https://workflows.demo.alpha.internal" ] || fail "dagu_public_url mismatch"
+[ "$(jq -r '.workspace' "$rendered")" = "demo" ] || fail "workspace mismatch"
 [ "$(jq -r '.t3_provider' "$rendered")" = "codex" ] || fail "provider mismatch"
 [ "$(jq -r '.t3_model' "$rendered")" = "gpt-6.1-terra" ] || fail "model mismatch"
 [ "$(jq -r '.t3_options[0]' "$rendered")" = "reasoningEffort=high" ] || fail "reasoning option mismatch"
@@ -101,14 +101,14 @@ mkdir -p "$tmp/play/fork"
 cat >"$tmp/play/fork/vars.yml" <<'YAML'
 dagu_auth_mode: builtin
 dagu_triage_enabled: false
-dagu_triage_escalation_target: boblangley
+dagu_triage_escalation_target: oncall
 dagu_triage_max_threads_per_hour: 3
 YAML
 ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_INVENTORY_UNPARSED_WARNING=False \
     ansible-playbook "$tmp/play/play.yml" >/dev/null
 grep -Eq '^[[:space:]]+mode:[[:space:]]*builtin$' "$dagu_cfg" || fail "fork override dagu_auth_mode failed"
 [ "$(jq -r '.enabled' "$rendered")" = "false" ] || fail "fork override enabled failed"
-[ "$(jq -r '.escalation_target' "$rendered")" = "boblangley" ] || fail "fork override escalation_target failed"
+[ "$(jq -r '.escalation_target' "$rendered")" = "oncall" ] || fail "fork override escalation_target failed"
 [ "$(jq -r '.max_threads_per_hour' "$rendered")" = "3" ] || fail "fork override max_threads_per_hour failed"
 pass "template fork-overlay overrides"
 
@@ -714,6 +714,7 @@ if command -v caddy >/dev/null 2>&1; then
     cat >"$tmp/mtls/etc/caddy/Caddyfile" <<CADDY
 {
 	admin unix/$tmp/mtls/admin.sock
+	auto_https disable_redirects
 }
 
 import $tmp/mtls/etc/caddy/system.d/*.caddy
@@ -741,9 +742,19 @@ CADDY
             -out "$tmp/mtls/$cname.crt" -days 1 -extfile "$tmp/mtls/$cname.ext" >/dev/null 2>&1
     done
 
-    dagu_mtls_port=$((18700 + RANDOM % 1000))
-    proxy_mtls_port=$((18800 + RANDOM % 1000))
-    edge_mtls_port=$((18900 + RANDOM % 500))
+    read -r dagu_mtls_port proxy_mtls_port edge_mtls_port < <(python3 -c '
+import socket
+socks = []
+ports = []
+for _ in range(3):
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    ports.append(str(s.getsockname()[1]))
+    socks.append(s)
+for s in socks:
+    s.close()
+print(" ".join(ports))
+')
 
     cat >"$tmp/mtls/dagu.yml" <<YAML
 skip_examples: true
@@ -849,7 +860,7 @@ CADDY
     sleep 0.8
 
     # 1. Through host edge Caddy -> reaches Dagu 2.27 health endpoint (HTTP 200, healthy).
-    edge_body=$(curl -fsS -H "Host: workflows.kaizen.wyrd.internal" "http://127.0.0.1:$edge_mtls_port/api/v1/health")
+    edge_body=$(curl -fsS -H "Host: workflows.demo.alpha.internal" "http://127.0.0.1:$edge_mtls_port/api/v1/health")
     [ "$(jq -r '.status' <<<"$edge_body")" = "healthy" ] || fail "edge mTLS proxy did not reach Dagu health: $edge_body"
 
     # 2. Multi-SAN edge cert directly to workspace Caddy -> HTTP 200.
