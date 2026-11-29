@@ -18,11 +18,14 @@ would disable plugin servers such as mnemonic. Root configuration belongs here;
 user configuration belongs in workspace-dotfiles. Run `ansible-sync` to apply
 the configuration to an existing workspace, then start a new client session.
 
-The playbook owns `$CARGO_HOME/config.toml` and caps cargo at 4 parallel compile
-jobs, since agents build at once. `CARGO_HOME` (`/usr/local/cargo`) is a bind mount
-of the host's shared cargo cache, so the cap reaches every workspace on the host.
+The playbook owns `$CARGO_HOME/config.toml` and caps Cargo at four parallel
+compile jobs, since agents build at once. The workspace template mounts only
+the registry and Git caches under `CARGO_HOME` (`/usr/local/cargo`). The playbook
+reapplies the cap in each Rust workspace on rebuild. `~/.cargo/config.toml`
+would apply only to builds under the home folder. Builds under `/workspace`
+use the Cargo home setting.
 Override it for one build with `-j N` or `CARGO_BUILD_JOBS=N`.
-Workspaces without Rust have no cargo home, and the playbook skips the cap there.
+Workspaces without Rust have no Cargo home, and the playbook skips the cap there.
 
 Grok reads `/etc/grok/managed_config.toml`: the grok-4.7 model route through Xolotl (the
 model key comes from `/usr/local/bin/xolotl-api-key`, which reads it through Wyrwood on demand), the

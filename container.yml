@@ -398,9 +398,10 @@
       block:
         # Cargo ===============================================================
 
-        # Parallel agent builds saturated the CPU. CARGO_HOME (/usr/local/cargo) is a bind mount of the host's shared
-        # cargo cache, so this one file caps every workspace on the host and survives rebuilds; ~/.cargo/config.toml
-        # would apply only to builds under the home folder. Cargo never writes this file, so the playbook owns it.
+        # Parallel agent builds saturated the CPU. The workspace template mounts only the registry and Git caches
+        # under CARGO_HOME (/usr/local/cargo). The playbook reapplies the cap in each Rust workspace on rebuild.
+        # ~/.cargo/config.toml would apply only to builds under the home folder. Builds under /workspace use the
+        # Cargo home setting. Cargo never writes this file, so the playbook owns it.
         # Workspaces without the rust feature have no cargo home, so the cap is skipped there.
         - name: Configure SDK defaults
           ansible.builtin.import_tasks: tasks/sdk-defaults.yml

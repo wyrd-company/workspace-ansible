@@ -7,7 +7,7 @@ At each start it mints a five-minute pairing token with `t3 auth pairing create`
 (the scriptable form of `t3 pair`) and pairs `t3c` with the local server, in a
 t3c configuration of its own under `~/.local/state/t3c-approvals/t3c`, so the
 user's t3c profiles are untouched. It then runs `t3c requests watch --kind approval`
-over the whole server. For each pending approval it starts a reviewer thread in its
+over the whole server by default. For each pending approval it starts a reviewer thread in its
 own project, by default `~/.local/share/t3c-approvals/reviews`. Only a review that
 finished cleanly decides, from the whole first line of the reply: `APPROVE` accepts,
 `REJECT` rejects (either unindented, and either may be bold or end in a full stop).
@@ -29,6 +29,11 @@ the file and restart the service with `sudo /command/s6-svc -r /run/service/t3c-
 `T3C_APPROVALS_DRY_RUN=1 t3c-approvals hook < request.json`, run with
 `T3C_APPROVALS_REVIEW_PROJECT` set, reviews one request record without
 responding to it.
+
+Use the dry-run hook to test a review decision. A live watcher test needs
+a dedicated test project and a `projects` list in its test configuration
+that contains only that project's ID. Check the effective list before
+starting the watcher. An empty list watches all projects.
 
 The service is a legacy s6-overlay longrun, `/etc/services.d/t3c-approvals`. An
 s6-rc service would not start until the next container start: s6-overlay compiles
