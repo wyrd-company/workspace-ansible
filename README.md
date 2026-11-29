@@ -36,41 +36,8 @@ the playbook also configures a loopback-only Caddy proxy at `http://127.0.0.1:18
 (`/etc/caddy-header-auth/conf.d/xolotl-mcp.json`), which invokes `/usr/local/bin/xolotl-mcp-headers`
 per request and copies the `Authorization` header upstream to `{{ xolotl_url }}/mcp`.
 
-The installed Toha `project` template asks for an optional remote URL. Toha
-initializes the project as a Git repository even when the URL is empty, so it can
-save `.toha.json` for template tracking and updates. A target already inside a
-repository uses that repository unchanged.
-
-Apply the `repo` template inside a project. It uses the project's Git repository
-and records its application in the project's `.toha.json`, without asking for a
-separate remote or initializing another setup repository. The cloned repository
-keeps its own remote and history.
-
-Both templates register their folder as a T3 Code project through
-`ensure-t3-project`, which the playbook installs in `/usr/local/bin`. A project
-folder is named `$WORKSPACE_NAME <project>`, and its after-apply message asks for
-an icon to be set with T3's `t3_project_update`, since the `t3` CLI cannot set
-one. A repo folder is named for the repository; when the default branch
-worktree has an icon, in one of T3 Code's own locations or under
-`docs/user/assets/`, the hook records it as `iconPath` in the repo folder's
-`t3.json`; without one, the after-apply message asks for an icon as for a
-project folder. A folder that is already a T3 project keeps its title. The hook skips
-the temporary checkouts of toha's `--update` and `--baseline` modes, and does
-nothing where there is no `t3` CLI.
-
-The generated ignore rules exclude nested clones and worktrees while keeping
-the setup files and template record available for version control.
-
-The `project` template also adds a `.mnemonic` exception to `memory/.gitignore`,
-so shared memories can be tracked even when a user's global ignore file excludes
-`.mnemonic/`. Reapplying the template repairs existing memory worktrees without
-replacing their ignore rules. Mnemonic's own exclusions inside `.mnemonic/`
-continue to apply.
-
-To repair only an existing memory worktree, run
-`/usr/local/share/toha/project/scripts/ensure-memory-gitignore memory` from the
-project folder. Toha's `--update` and `--baseline` modes run hooks in a temporary
-checkout, so they do not repair the separate memory repository in place.
+See [Toha project and repo repair](docs/toha-repair.md) for the installed
+templates, T3 Code project registration and repair of existing folders.
 
 Trowel wakes T3 Code threads for their Discord conversations. Its `<workspace>-deck`
 relay consumes the deck service's `DECK` stream (`deck.>`) and runs
@@ -86,45 +53,8 @@ consume every event. A failed resolve or send fails the delivery, and Trowel
 retries it. Run `DECK_WAKE_T3_DRY_RUN=1 deck-wake-t3 < activity.json` to see the
 sends without making them.
 
-The `t3c-approvals` service reviews T3 Code approvals with an agent, following
-[Send approvals to a reviewer thread](https://wyrd.foo/docs/t3c/watch-approvals.md).
-It watches approvals only: questions (user-input requests) stay for a person.
-At each start it mints a five-minute pairing token with `t3 auth pairing create`
-(the scriptable form of `t3 pair`) and pairs `t3c` with the local server, in a
-t3c configuration of its own under `~/.local/state/t3c-approvals/t3c`, so the
-user's t3c profiles are untouched. It then runs `t3c requests watch --kind approval`
-over the whole server. For each pending approval it starts a reviewer thread in its
-own project, by default `~/.local/share/t3c-approvals/reviews`. Only a review that
-finished cleanly decides, from the whole first line of the reply: `APPROVE` accepts,
-`REJECT` rejects (either unindented, and either may be bold or end in a full stop).
-Anything else, a timeout or an error leaves the approval for a person. The first line
-is used because no earlier quote or code block can contain it. Approvals from reviewer
-threads are never reviewed, also after `review_dir` changes. The service records every
-reviewer project it has used in `~/.local/state/t3c-approvals/reviewer-projects` before
-any review starts, and tags each reviewer thread `t3c-approvals-reviewer`. When that list
-cannot be read, nothing is reviewed. The service needs t3c 0.2.4 or later, for
-`requests watch`; with an older one it logs the problem and retries every five
-minutes.
-
-`/etc/t3c-approvals/config.toml` sets the prompt, provider, model, effort,
-reviewer folder, server, watched projects, concurrency and review timeout. The
-playbook renders it from the `t3c_approvals_*` variables, which a fork sets in its
-`vars.yml`. The service reads the file at start, and the playbook restarts it
-when the file, the script or the run file changes. To try a change by hand, edit
-the file and restart the service with `sudo /command/s6-svc -r /run/service/t3c-approvals`.
-`T3C_APPROVALS_DRY_RUN=1 t3c-approvals hook < request.json`, run with
-`T3C_APPROVALS_REVIEW_PROJECT` set, reviews one request record without
-responding to it.
-
-The service is a legacy s6-overlay longrun, `/etc/services.d/t3c-approvals`. An
-s6-rc service would not start until the next container start: s6-overlay compiles
-`/etc/s6-overlay/s6-rc.d` before the `ansible-setup` oneshot runs the playbook. Its
-`legacy-services` oneshot runs after the `user` bundle, which holds `ansible-setup`,
-and supervises `/etc/services.d`, so the service starts on the same boot. On a later
-`ansible-sync`, `/usr/local/bin/s6-legacy-service` does the same for a service
-that is not supervised yet. `tests/s6-legacy-service.sh` proves both in the base image
-with Docker; `tests/t3c-approvals.sh` checks the configuration and the hook's
-decisions against a fake t3c.
+See [Approval watcher](docs/approval-watcher.md) to configure or test the
+`t3c-approvals` service.
 
 A workspace on forks adds its own vars, `/etc` templates and tasks under `fork/`, which
 upstream never commits to; see [docs/fork-overlay.md](docs/fork-overlay.md).
