@@ -1,0 +1,17 @@
+---
+- name: Look for the cargo home
+  ansible.builtin.stat:
+    path: "{{ lookup('env', 'CARGO_HOME') | default('/usr/local/cargo', true) }}"
+  register: cargo_home
+
+- name: Cap parallel cargo build jobs
+  when: cargo_home.stat.isdir | default(false)
+  ansible.builtin.copy:
+    dest: "{{ cargo_home.stat.path }}/config.toml"
+    mode: '0644'
+    content: |
+      # Managed by workspace-ansible (container.yml); edits here are overwritten.
+      # Caps parallel compile jobs: agents build at once on a shared host.
+      # Override for one build with `-j N` or `CARGO_BUILD_JOBS=N`.
+      [build]
+      jobs = 4
