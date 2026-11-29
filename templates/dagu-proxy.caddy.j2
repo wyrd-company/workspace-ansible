@@ -1,0 +1,33 @@
+# Managed by workspace-ansible. mTLS ingress proxy for the local Dagu server.
+# Accepts only connections presenting a client certificate signed by the
+# homelab CA whose DNS SAN matches {{ dagu_proxy_allowed_client_san | default('edge.homelab.internal') }},
+# forwarding to loopback Dagu while keeping port 8080 unreachable directly from
+# the shared Docker network.
+https://:{{ dagu_proxy_port | default(18080) }} {
+	tls {{ dagu_proxy_cert_file | default('/etc/caddy/dagu-proxy.crt') }} {{ dagu_proxy_key_file | default('/etc/caddy/dagu-proxy.key') }} {
+		client_auth {
+			mode require_and_verify
+			trust_pool file {
+				pem_file {{ dagu_proxy_client_ca_file | default('/usr/local/share/ca-certificates/homelab-root.crt') }}
+			}
+		}
+	}
+
+	@edge vars_regexp {http.request.tls.client.san.dns_names} (^|[\[\s]){{ dagu_proxy_allowed_client_san | default('edge.homelab.internal') | regex_escape }}([\s\]]|$)
+
+	handle @edge {
+		map {http.request.header.X-Forwarded-Host} {dagu_upstream_host} {
+			"" {http.request.host}
+			default {http.request.header.X-Forwarded-Host}
+		}
+
+		reverse_proxy {{ (dagu_triage_dagu_url | default('http://127.0.0.1:8080')) | regex_replace('^https?://', '') }} {
+			flush_interval -1
+			header_up Host {dagu_upstream_host}
+		}
+	}
+
+	handle {
+		respond 403
+	}
+}

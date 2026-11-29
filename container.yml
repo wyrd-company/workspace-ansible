@@ -123,6 +123,71 @@
             rendered_templates.results | selectattr('changed')
             | map(attribute='dest') | select('match', '/etc/trowel/') | list | length > 0
 
+        # mTLS proxy in front of loopback Dagu: accepts only host edge's client cert
+        # signed by the homelab CA (DNS SAN edge.homelab.internal) and forwards to
+        # 127.0.0.1:8080. Generate the self-signed server cert before rendering the
+        # Caddy snippet so caddy-reload always sees a valid cert/key pair.
+        - name: Check homelab CA certificate and Caddy installation for Dagu mTLS proxy
+          ansible.builtin.stat:
+            path: "{{ item }}"
+          loop:
+            - "{{ dagu_proxy_client_ca_file | default('/usr/local/share/ca-certificates/homelab-root.crt') }}"
+            - /etc/caddy/Caddyfile
+          register: dagu_proxy_prereqs
+
+        - name: Ensure self-signed TLS certificate exists for Dagu mTLS proxy
+          when: >-
+            (dagu_proxy_enabled | default(true) | bool)
+            and dagu_proxy_prereqs.results[0].stat.exists
+            and dagu_proxy_prereqs.results[1].stat.exists
+          ansible.builtin.shell:
+            cmd: |
+              set -eu
+              crt="{{ dagu_proxy_cert_file | default('/etc/caddy/dagu-proxy.crt') }}"
+              key="{{ dagu_proxy_key_file | default('/etc/caddy/dagu-proxy.key') }}"
+              if [ -s "$crt" ] && [ -s "$key" ] \
+                 && /usr/bin/openssl x509 -checkend 2592000 -noout -in "$crt" >/dev/null 2>&1 \
+                 && /usr/bin/openssl pkey -in "$key" -noout >/dev/null 2>&1; then
+                exit 0
+              fi
+              tmp="$(mktemp -d)"
+              trap 'rm -rf "$tmp"' EXIT
+              /usr/bin/openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+                -keyout "$tmp/dagu-proxy.key" -out "$tmp/dagu-proxy.crt" -days 3650 -nodes \
+                -subj "/CN=dagu-proxy.local" \
+                -addext "subjectAltName=DNS:dagu-proxy.local" >/dev/null 2>&1
+              install -d -m 0755 "$(dirname "$crt")" "$(dirname "$key")"
+              if [ "$(id -u)" -eq 0 ] && getent passwd caddy >/dev/null 2>&1; then
+                install -o caddy -g caddy -m 0600 "$tmp/dagu-proxy.key" "$key"
+                install -o caddy -g caddy -m 0644 "$tmp/dagu-proxy.crt" "$crt"
+              else
+                install -m 0600 "$tmp/dagu-proxy.key" "$key"
+                install -m 0644 "$tmp/dagu-proxy.crt" "$crt"
+              fi
+              echo generated
+          register: dagu_proxy_cert
+          changed_when: "'generated' in (dagu_proxy_cert.stdout | default(''))"
+
+        - name: Deploy Caddy mTLS proxy snippet for Dagu
+          when: >-
+            (dagu_proxy_enabled | default(true) | bool)
+            and dagu_proxy_prereqs.results[0].stat.exists
+            and dagu_proxy_prereqs.results[1].stat.exists
+          ansible.builtin.template:
+            src: templates/dagu-proxy.caddy.j2
+            dest: /etc/caddy/system.d/dagu-proxy.caddy
+            owner: root
+            group: root
+            mode: '0644'
+          register: dagu_proxy_caddy
+
+        - name: Remove Caddy mTLS proxy snippet for Dagu when disabled
+          when: not (dagu_proxy_enabled | default(true) | bool)
+          ansible.builtin.file:
+            path: /etc/caddy/system.d/dagu-proxy.caddy
+            state: absent
+          register: dagu_proxy_caddy_removed
+
         # Caddy watches /etc/caddy/system.d, but reloading explicitly covers containers
         # that hit inotify limits and skips older images without the system.d import.
         - name: Reload caddy when its configuration changed
@@ -132,8 +197,11 @@
                 /usr/local/bin/caddy-reload
               fi
           when: >-
-            rendered_templates.results | selectattr('changed')
-            | map(attribute='dest') | select('match', '/etc/caddy/') | list | length > 0
+            (rendered_templates.results | selectattr('changed')
+             | map(attribute='dest') | select('match', '/etc/caddy/') | list | length > 0)
+            or (dagu_proxy_cert.changed | default(false))
+            or (dagu_proxy_caddy.changed | default(false))
+            or (dagu_proxy_caddy_removed.changed | default(false))
 
         # Dagu reads /etc/dagu/config.yml only at startup; queued runs execute in detached
         # subprocesses, so restarting the supervised server does not interrupt ansible-sync.

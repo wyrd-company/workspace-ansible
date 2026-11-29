@@ -685,4 +685,174 @@ print(
 PY
 pass "post-restart health wait enforces wall-clock deadline on 503, slow, and trickling-header endpoints"
 
+# ---------------------------------------------------------------------------
+# 7. In-container Caddy mTLS proxy in front of loopback Dagu 2.27
+# ---------------------------------------------------------------------------
+if command -v caddy >/dev/null 2>&1; then
+    mkdir -p "$tmp/mtls/etc/caddy/system.d" "$tmp/mtls/dags" "$tmp/mtls/home" "$tmp/mtls/play/templates"
+    cp "$root/templates/dagu-proxy.caddy.j2" "$tmp/mtls/play/templates/"
+    cat >"$tmp/mtls/etc/caddy/Caddyfile" <<CADDY
+{
+	admin off
+}
+
+import $tmp/mtls/etc/caddy/system.d/*.caddy
+CADDY
+
+    # Create test homelab CA and client certificates (valid single-SAN, valid multi-SAN, other, suffix spoof, prefix spoof).
+    /usr/bin/openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+        -keyout "$tmp/mtls/ca.key" -out "$tmp/mtls/ca.crt" -days 1 -nodes \
+        -subj "/CN=Test Homelab Root CA" >/dev/null 2>&1
+    for spec in \
+        "edge:DNS:edge.homelab.internal" \
+        "edge_multi:DNS:ingress.homelab.internal,DNS:edge.homelab.internal" \
+        "other:DNS:other.homelab.internal" \
+        "suffix_spoof:DNS:badedge.homelab.internal" \
+        "prefix_spoof:DNS:edge.homelab.internal.evil"; do
+        cname="${spec%%:*}"
+        csan="${spec#*:}"
+        printf 'subjectAltName=%s\nextendedKeyUsage=clientAuth\n' "$csan" >"$tmp/mtls/$cname.ext"
+        /usr/bin/openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+            -keyout "$tmp/mtls/$cname.key" -out "$tmp/mtls/$cname.csr" -nodes \
+            -subj "/CN=$cname" >/dev/null 2>&1
+        /usr/bin/openssl x509 -req -in "$tmp/mtls/$cname.csr" \
+            -CA "$tmp/mtls/ca.crt" -CAkey "$tmp/mtls/ca.key" -CAcreateserial \
+            -out "$tmp/mtls/$cname.crt" -days 1 -extfile "$tmp/mtls/$cname.ext" >/dev/null 2>&1
+    done
+
+    dagu_mtls_port=$((18700 + RANDOM % 1000))
+    proxy_mtls_port=$((18800 + RANDOM % 1000))
+    edge_mtls_port=$((18900 + RANDOM % 500))
+
+    cat >"$tmp/mtls/dagu.yml" <<YAML
+skip_examples: true
+auth:
+  mode: none
+paths:
+  dags_dir: $tmp/mtls/dags
+YAML
+    DAGU_COORDINATOR_ENABLED=false DAGU_HOME="$tmp/mtls/home" \
+        dagu start-all --host 127.0.0.1 --port "$dagu_mtls_port" --config "$tmp/mtls/dagu.yml" >"$tmp/mtls/dagu.log" 2>&1 &
+    dagu_mtls_pid=$!
+    extra_pids+=("$dagu_mtls_pid")
+    for _ in $(seq 1 40); do
+        if curl -fsS "http://127.0.0.1:$dagu_mtls_port/api/v1/health" >/dev/null 2>&1; then break; fi
+        sleep 0.25
+    done
+
+    "$(head -1 "$(command -v ansible-playbook)" | sed 's/^#! *//')" -I - "$root/container.yml" "$tmp" "$dagu_mtls_port" "$proxy_mtls_port" <<'PY'
+import sys, yaml
+src, tmp, dagu_port, proxy_port = sys.argv[1:]
+play = yaml.safe_load(open(src))[0]
+root_block = next(t for t in play["tasks"] if t["name"] == "Apply system-wide configurations as root")
+names = {
+    "Check homelab CA certificate and Caddy installation for Dagu mTLS proxy",
+    "Ensure self-signed TLS certificate exists for Dagu mTLS proxy",
+    "Deploy Caddy mTLS proxy snippet for Dagu",
+    "Remove Caddy mTLS proxy snippet for Dagu when disabled",
+}
+selected = []
+for t in root_block["block"]:
+    if t.get("name") in names:
+        t = yaml.safe_load(yaml.safe_dump(t))
+        for module in t.values():
+            if isinstance(module, dict):
+                module.pop("owner", None); module.pop("group", None)
+        selected.append(t)
+selected = yaml.safe_load(yaml.safe_dump(selected).replace("/etc/caddy/", f"{tmp}/mtls/etc/caddy/"))
+out = [{
+    "name": "mtls-proxy-test",
+    "hosts": "localhost",
+    "connection": "local",
+    "gather_facts": False,
+    "vars": {
+        "dagu_proxy_enabled": True,
+        "dagu_proxy_port": int(proxy_port),
+        "dagu_proxy_cert_file": f"{tmp}/mtls/etc/caddy/dagu-proxy.crt",
+        "dagu_proxy_key_file": f"{tmp}/mtls/etc/caddy/dagu-proxy.key",
+        "dagu_proxy_client_ca_file": f"{tmp}/mtls/ca.crt",
+        "dagu_triage_dagu_url": f"http://127.0.0.1:{dagu_port}",
+    },
+    "tasks": selected,
+}]
+open(f"{tmp}/mtls/play/play.yml", "w").write(yaml.safe_dump(out))
+PY
+
+    ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_INVENTORY_UNPARSED_WARNING=False \
+        ansible-playbook "$tmp/mtls/play/play.yml" >/dev/null
+    [ -s "$tmp/mtls/etc/caddy/dagu-proxy.crt" ] || fail "dagu-proxy.crt was not generated"
+    [ -s "$tmp/mtls/etc/caddy/dagu-proxy.key" ] || fail "dagu-proxy.key was not generated"
+    [ -s "$tmp/mtls/etc/caddy/system.d/dagu-proxy.caddy" ] || fail "dagu-proxy.caddy was not rendered"
+
+    # Re-run must be idempotent (changed=0).
+    idem_out=$(ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_INVENTORY_UNPARSED_WARNING=False \
+        ansible-playbook "$tmp/mtls/play/play.yml")
+    grep -Fq "changed=0" <<<"$idem_out" || fail "dagu mTLS proxy tasks not idempotent: $idem_out"
+
+    # Validate and start workspace Caddy + simulated host edge Caddy using the workspace_dagu transport.
+    caddy validate --config "$tmp/mtls/etc/caddy/Caddyfile" --adapter caddyfile >/dev/null 2>&1 || fail "rendered dagu-proxy.caddy failed caddy validate"
+    caddy run --config "$tmp/mtls/etc/caddy/Caddyfile" --adapter caddyfile >"$tmp/mtls/ws-caddy.log" 2>&1 &
+    ws_caddy_pid=$!
+    extra_pids+=("$ws_caddy_pid")
+
+    cat >"$tmp/mtls/edge.Caddyfile" <<CADDY
+{
+	admin off
+	auto_https off
+}
+
+http://:$edge_mtls_port {
+	reverse_proxy 127.0.0.1:$proxy_mtls_port {
+		header_up Host dagu-proxy.local
+		header_up X-Forwarded-Host {http.request.host}
+		transport http {
+			tls
+			tls_insecure_skip_verify
+			tls_server_name dagu-proxy.local
+			tls_client_auth $tmp/mtls/edge.crt $tmp/mtls/edge.key
+		}
+	}
+}
+CADDY
+    caddy run --config "$tmp/mtls/edge.Caddyfile" --adapter caddyfile >"$tmp/mtls/edge-caddy.log" 2>&1 &
+    edge_caddy_pid=$!
+    extra_pids+=("$edge_caddy_pid")
+    sleep 0.8
+
+    # 1. Through host edge Caddy -> reaches Dagu 2.27 health endpoint (HTTP 200, healthy).
+    edge_body=$(curl -fsS -H "Host: workflows.kaizen.wyrd.internal" "http://127.0.0.1:$edge_mtls_port/api/v1/health")
+    [ "$(jq -r '.status' <<<"$edge_body")" = "healthy" ] || fail "edge mTLS proxy did not reach Dagu health: $edge_body"
+
+    # 2. Multi-SAN edge cert directly to workspace Caddy -> HTTP 200.
+    multi_code=$(curl -sk -o /dev/null -w '%{http_code}' \
+        --resolve "dagu-proxy.local:$proxy_mtls_port:127.0.0.1" \
+        --cert "$tmp/mtls/edge_multi.crt" --key "$tmp/mtls/edge_multi.key" \
+        "https://dagu-proxy.local:$proxy_mtls_port/api/v1/health")
+    [ "$multi_code" = "200" ] || fail "multi-SAN edge cert expected 200, got $multi_code"
+
+    # 3. Missing client cert -> TLS handshake failure.
+    set +e
+    curl -sk --resolve "dagu-proxy.local:$proxy_mtls_port:127.0.0.1" \
+        "https://dagu-proxy.local:$proxy_mtls_port/api/v1/health" >/dev/null 2>&1
+    nocert_rc=$?
+    set -e
+    [ "$nocert_rc" -ne 0 ] || fail "unauthenticated TLS request without client cert was accepted!"
+
+    # 4. Wrong SAN and prefix/suffix spoofed SANs signed by the same CA -> HTTP 403.
+    for bad in other suffix_spoof prefix_spoof; do
+        bad_code=$(curl -sk -o /dev/null -w '%{http_code}' \
+            --resolve "dagu-proxy.local:$proxy_mtls_port:127.0.0.1" \
+            --cert "$tmp/mtls/$bad.crt" --key "$tmp/mtls/$bad.key" \
+            "https://dagu-proxy.local:$proxy_mtls_port/api/v1/health")
+        [ "$bad_code" = "403" ] || fail "client cert $bad expected 403, got $bad_code"
+    done
+
+    # 5. Disabling dagu_proxy_enabled removes dagu-proxy.caddy cleanly.
+    ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_INVENTORY_UNPARSED_WARNING=False \
+        ansible-playbook "$tmp/mtls/play/play.yml" -e "dagu_proxy_enabled=false" >/dev/null
+    [ ! -e "$tmp/mtls/etc/caddy/system.d/dagu-proxy.caddy" ] || fail "disabling dagu_proxy_enabled did not remove dagu-proxy.caddy"
+
+    pass "in-container Caddy mTLS proxy allows edge.homelab.internal to loopback Dagu and rejects missing/wrong/spoofed certs"
+fi
+
 echo "PASSED: $checks checks"

@@ -24,10 +24,11 @@ queues:
       max_concurrency: 1
 
 # Local failure-triage reconciliation calls Dagu over loopback; disable builtin
-# login by default as approved for workspaces. Note that workspace-template
-# binds Dagu to 0.0.0.0:8080 so host Caddy can proxy workflows.<domain>, which
-# also exposes port 8080 without Dagu auth on the shared homelab Docker network.
-# Override dagu_auth_mode (and set dagu_triage_auth_vault_path if triage stays
-# enabled) in fork/vars.yml when authentication is required.
+# login by default. Rebuilt workspaces (workspace-template) bind Dagu to
+# 127.0.0.1:8080 and expose it only through this container's mTLS Caddy proxy
+# (:18080, verifying host edge's client cert) behind host Caddy Pocket ID auth.
+# Legacy containers still binding 0.0.0.0:8080 remain directly reachable on the
+# shared homelab Docker network until rebuilt; override dagu_auth_mode (and set
+# dagu_triage_auth_vault_path if triage stays enabled) in fork/vars.yml if needed.
 auth:
   mode: {{ dagu_auth_mode | default('none') }}
