@@ -108,20 +108,41 @@
               - python3
               - -c
               - |
-                import re, sys
+                import shlex, sys
                 path = sys.argv[1]
                 try:
-                    lines = [ln for ln in open(path) if not ln.lstrip().startswith("#")]
+                    lines = open(path).read().splitlines()
                 except OSError:
                     raise SystemExit(0)
-                text = "\n".join(lines)
-                m = re.search(r'(?:^|\s)(?:--host|-s)(?:\s+|=)([^\s"\']+)', text)
-                if not m:
-                    raise SystemExit(0)
-                host = m.group(1).strip("[]")
+                host = None
+                port = "8080"
+                for raw in lines:
+                    line = raw.strip()
+                    if not line or line.startswith("#"):
+                        continue
+                    try:
+                        tokens = shlex.split(line)
+                    except ValueError:
+                        continue
+                    if not any(t == "dagu" or t.endswith("/dagu") for t in tokens):
+                        continue
+                    i = 0
+                    while i < len(tokens):
+                        tok = tokens[i]
+                        if tok in ("--host", "-s") and i + 1 < len(tokens):
+                            host = tokens[i + 1].strip("[]")
+                            i += 2
+                            continue
+                        if tok.startswith("--host=") or tok.startswith("-s="):
+                            host = tok.split("=", 1)[1].strip("[]")
+                        elif tok in ("--port", "-p") and i + 1 < len(tokens) and tokens[i + 1].isdigit():
+                            port = tokens[i + 1]
+                            i += 2
+                            continue
+                        elif (tok.startswith("--port=") or tok.startswith("-p=")) and tok.split("=", 1)[1].isdigit():
+                            port = tok.split("=", 1)[1]
+                        i += 1
                 if host in ("127.0.0.1", "localhost", "::1"):
-                    p = re.search(r'(?:^|\s)(?:--port|-p)(?:\s+|=)(\d+)(?:\s|$)', text)
-                    port = p.group(1) if p else "8080"
                     fmt_host = "[::1]" if host == "::1" else host
                     print(f"http://{fmt_host}:{port}")
               - "{{ dagu_service_script | default('/usr/local/bin/dagu-service') }}"

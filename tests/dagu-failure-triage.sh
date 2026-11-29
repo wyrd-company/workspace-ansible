@@ -35,7 +35,7 @@ cp "$root/templates/etc/dagu/triage.json.j2" "$root/templates/etc/dagu/config.ym
 printf 'workspace: toolchain\nname: Toolchain\norg: wyrd-company\ndomain_name: toolchain.wyrd.internal\n' >"$tmp/etc/config.yml"
 printf '#!/usr/bin/env bash\nexec /usr/local/bin/dagu start-all --host 0.0.0.0 --port 8080 --config /etc/dagu/config.yml "$@"\n' >"$tmp/dagu-service-legacy"
 printf '#!/usr/bin/env bash\nexec /usr/local/bin/dagu start-all --host 127.0.0.1 --port 8080 --config /etc/dagu/config.yml "$@"\n' >"$tmp/dagu-service-loopback"
-printf '#!/usr/bin/env bash\nexec /usr/local/bin/dagu start-all --host ::1 --port 8080 --config /etc/dagu/config.yml "$@"\n' >"$tmp/dagu-service-ipv6"
+printf '#!/usr/bin/env bash\nexec /usr/local/bin/dagu start-all --host="::1" --port="52823" --config /etc/dagu/config.yml "$@"\n' >"$tmp/dagu-service-ipv6"
 
 "$(head -1 "$(command -v ansible-playbook)" | sed 's/^#! *//')" -I - "$root/container.yml" "$tmp" <<'PY'
 import sys, yaml
@@ -89,13 +89,13 @@ grep -Eq '^[[:space:]]+mode:[[:space:]]*none$' "$dagu_cfg" || fail "loopback dag
 [ "$(jq -r '.t3_project' "$rendered")" = "/workflows/local" ] || fail "default project mismatch"
 pass "loopback 127.0.0.1 template default rendering (auth.mode: none + triage enabled)"
 
-# 1c. IPv6 loopback (::1) propagates http://[::1]:8080 to triage.json (and Caddy upstream).
+# 1c. Quoted IPv6 loopback (--host="::1" --port="52823") propagates http://[::1]:52823 consistently.
 ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_INVENTORY_UNPARSED_WARNING=False \
     ansible-playbook "$tmp/play/play.yml" -e "dagu_service_script=$tmp/dagu-service-ipv6" >/dev/null
 grep -Eq '^[[:space:]]+mode:[[:space:]]*none$' "$dagu_cfg" || fail "ipv6 loopback dagu auth.mode must be none"
 [ "$(jq -r '.enabled' "$rendered")" = "true" ] || fail "ipv6 loopback default enabled must be true"
-[ "$(jq -r '.dagu_url' "$rendered")" = "http://[::1]:8080" ] || fail "ipv6 loopback dagu_url mismatch: $(jq -r '.dagu_url' "$rendered")"
-pass "IPv6 loopback (::1) propagates http://[::1]:8080 consistently"
+[ "$(jq -r '.dagu_url' "$rendered")" = "http://[::1]:52823" ] || fail "ipv6 loopback dagu_url mismatch: $(jq -r '.dagu_url' "$rendered")"
+pass "quoted IPv6 loopback (--host=\"::1\" --port=\"52823\") propagates http://[::1]:52823 consistently"
 
 mkdir -p "$tmp/play/fork"
 cat >"$tmp/play/fork/vars.yml" <<'YAML'
