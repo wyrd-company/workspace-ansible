@@ -1,6 +1,6 @@
 ---
 # The t3c-approvals service reviews T3 Code approvals, not questions, with an agent. Its
-# configuration is /etc/t3c-approvals/config.toml, rendered above.
+# configuration is /etc/t3c-approvals/config.toml, rendered by the template task in container.yml.
 - name: Install t3c-approvals
   ansible.builtin.copy:
     src: templates/usr/local/bin/t3c-approvals

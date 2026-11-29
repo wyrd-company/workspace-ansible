@@ -37,9 +37,11 @@ project folder. Toha's `--update` and `--baseline` modes run hooks in a temporar
 checkout, so they do not repair the separate memory repository in place.
 
 For a folder made before these templates, start with a dry run of the
-installed `project` or `repo` template and the recorded answers for that
-kind of folder. Installed templates have no versioned revision. Review
-every reported conflict against the existing file before a reapply with
+installed `project` or `repo` template. For a scripted dry run, write an
+`--answers` file using the interview questions in the corresponding
+template definition ([project](../toha/project/template.yml) or
+[repo](../toha/repo/template.yml)). Installed templates have no versioned
+revision. Review every reported conflict against the existing file before a reapply with
 `--force`, which overwrites those files. Read hook output as well as the
 apply result. Check the resulting `.toha.json` and, for a project, the
 memory ignore exception. A second apply with the same answers should
