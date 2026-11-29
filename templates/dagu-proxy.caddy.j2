@@ -21,7 +21,7 @@ https://:{{ dagu_proxy_port | default(18080) }} {
 			default {http.request.header.X-Forwarded-Host}
 		}
 
-		reverse_proxy {{ (dagu_triage_dagu_url | default('http://127.0.0.1:8080')) | regex_replace('^https?://', '') }} {
+		reverse_proxy {{ (dagu_effective_dagu_url | default(dagu_triage_dagu_url | default('http://127.0.0.1:8080'))) | regex_replace('^https?://', '') }} {
 			flush_interval -1
 			header_up Host {dagu_upstream_host}
 		}

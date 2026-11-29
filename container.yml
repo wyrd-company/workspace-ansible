@@ -103,23 +103,41 @@
         # so pre-rebuild 0.0.0.0:8080 containers never drop authentication on
         # the shared Docker network.
         - name: Check whether local Dagu service binds loopback
-          ansible.builtin.shell:
-            cmd: |
-              script="{{ dagu_service_script | default('/usr/local/bin/dagu-service') }}"
-              if [ -r "$script" ] && grep -v '^[[:space:]]*#' "$script" \
-                 | grep -Eq -- '(^|[[:space:]])(--host|-s)([[:space:]]+|=)(127\.0\.0\.1|localhost|::1)([[:space:]]|$)'; then
-                echo loopback
-              fi
+          ansible.builtin.command:
+            argv:
+              - python3
+              - -c
+              - |
+                import re, sys
+                path = sys.argv[1]
+                try:
+                    lines = [ln for ln in open(path) if not ln.lstrip().startswith("#")]
+                except OSError:
+                    raise SystemExit(0)
+                text = "\n".join(lines)
+                m = re.search(r'(?:^|\s)(?:--host|-s)(?:\s+|=)([^\s"\']+)', text)
+                if not m:
+                    raise SystemExit(0)
+                host = m.group(1).strip("[]")
+                if host in ("127.0.0.1", "localhost", "::1"):
+                    p = re.search(r'(?:^|\s)(?:--port|-p)(?:\s+|=)(\d+)(?:\s|$)', text)
+                    port = p.group(1) if p else "8080"
+                    fmt_host = "[::1]" if host == "::1" else host
+                    print(f"http://{fmt_host}:{port}")
+              - "{{ dagu_service_script | default('/usr/local/bin/dagu-service') }}"
           register: dagu_service_bind_check
           changed_when: false
 
         - name: Record whether Dagu binds loopback and default triage eligibility
           ansible.builtin.set_fact:
-            dagu_loopback_bound: "{{ 'loopback' in (dagu_service_bind_check.stdout | default('')) }}"
+            dagu_loopback_bound: "{{ (dagu_service_bind_check.stdout | default('') | trim) | length > 0 }}"
+            dagu_effective_dagu_url: >-
+              {{ dagu_triage_dagu_url
+                 | default((dagu_service_bind_check.stdout | default('') | trim) or 'http://127.0.0.1:8080', true) }}
             dagu_effective_triage_enabled: >-
               {{ (dagu_triage_enabled | bool)
                  if (dagu_triage_enabled is defined)
-                 else (('loopback' in (dagu_service_bind_check.stdout | default('')))
+                 else (((dagu_service_bind_check.stdout | default('') | trim) | length > 0)
                        or ((dagu_triage_auth_vault_path | default('')) | length > 0)) }}
 
         - name: Render and deploy templates to /etc
@@ -607,7 +625,7 @@
                         print("unreachable", flush=True)
                         raise SystemExit(0)
                     time.sleep(min(0.5, remaining))
-              - "{{ (dagu_triage_dagu_url | default('http://127.0.0.1:8080')) }}/api/v1/health"
+              - "{{ (dagu_effective_dagu_url | default(dagu_triage_dagu_url | default('http://127.0.0.1:8080'))) }}/api/v1/health"
               - "{{ dagu_restart_wait_sec | default(15) }}"
           register: dagu_health_restarted
           changed_when: false
@@ -615,7 +633,7 @@
         - name: Check whether local Dagu server is reachable
           when: dagu_restarted is not defined or not (dagu_restarted.changed | default(false))
           ansible.builtin.uri:
-            url: "{{ (dagu_triage_dagu_url | default('http://127.0.0.1:8080')) }}/api/v1/health"
+            url: "{{ (dagu_effective_dagu_url | default(dagu_triage_dagu_url | default('http://127.0.0.1:8080'))) }}/api/v1/health"
             status_code: 200
             timeout: 3
           register: dagu_health_check

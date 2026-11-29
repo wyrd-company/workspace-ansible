@@ -2,7 +2,7 @@
   "enabled": {{ dagu_effective_triage_enabled | default(dagu_triage_enabled | default(false)) | bool | to_json }},
   "workspace": {{ workspace | to_json }},
   "dagu_config": {{ dagu_triage_dagu_config | default('/etc/dagu/config.yml') | to_json }},
-  "dagu_url": {{ dagu_triage_dagu_url | default('http://127.0.0.1:8080') | to_json }},
+  "dagu_url": {{ dagu_effective_dagu_url | default(dagu_triage_dagu_url | default('http://127.0.0.1:8080')) | to_json }},
   "dagu_public_url": {{ dagu_triage_public_url | default('https://workflows.' ~ (domain_name | default(workspace ~ '.wyrd.internal'))) | to_json }},
   "dagu_data_dir": {{ dagu_triage_dagu_data_dir | default('/home/vscode/.local/share/dagu/data') | to_json }},
   "dagu_log_roots": {{ dagu_triage_log_roots | default(['/home/vscode/.local/share/dagu/logs']) | to_json }},
