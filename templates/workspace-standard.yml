@@ -1,0 +1,23 @@
+# Managed by workspace-ansible; edits are overwritten by ansible-sync.
+description: Install standard Dagu workflows from workflows main
+schedule: "*/5 * * * *"
+catchup_window: ""
+overlap_policy: skip
+timeout_sec: 120
+
+params:
+  - REF: refs/heads/main
+  # The shared Trowel relay also sends SHA. Sync always reads the current main.
+  - SHA: ""
+
+steps:
+  - name: sync
+    # Trowel sends pushes to every branch. Scheduled runs use the default ref.
+    preconditions:
+      - condition: "${REF}"
+        expected: "refs/heads/main"
+    run: /usr/local/bin/workspace-standard-sync
+
+handler_on:
+  failure:
+    run: notify-send --title "workspace-standard failed" --priority high --message "Standard workflows did not sync (Dagu run ${DAG_RUN_ID}). See the run's log."

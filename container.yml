@@ -362,6 +362,14 @@
             group: root
             mode: '0755'
 
+        - name: Install workspace-standard-sync
+          ansible.builtin.copy:
+            src: templates/usr/local/bin/workspace-standard-sync
+            dest: /usr/local/bin/workspace-standard-sync
+            owner: root
+            group: root
+            mode: '0755'
+
         # Fixed command invoked by Dagu's built-in notification channel for failed/partial runs
         - name: Install dagu-triage-hook
           ansible.builtin.copy:
@@ -486,37 +494,15 @@
                 worktree: "/workflows/local"
                 init_task: tasks/init_local_workflows.yml
 
+        - name: Install workspace-standard and seed new workspaces
+          ansible.builtin.import_tasks: tasks/workspace_standard.yml
+
         # Dagu failure triage =================================================
         - name: Ensure Dagu failure triage state directory exists
           ansible.builtin.file:
             path: "{{ dagu_triage_state_dir | default('/home/vscode/.local/share/dagu/triage-state') }}"
             state: directory
             mode: '0750'
-
-        - name: Find workflows git common dir for local managed-DAG exclude
-          ansible.builtin.command:
-            argv:
-              - git
-              - -C
-              - /workflows/local
-              - rev-parse
-              - --git-common-dir
-          register: workflows_git_common_dir
-          changed_when: false
-
-        - name: Ignore workspace-ansible managed DAGs in /workflows/local
-          ansible.builtin.lineinfile:
-            path: "{{ workflows_git_common_dir.stdout | trim }}/info/exclude"
-            line: "dags/_managed/"
-            create: true
-            mode: '0644'
-
-        - name: Ensure managed Dagu recovery directory exists
-          when: dagu_effective_triage_enabled | default(dagu_triage_enabled | default(false)) | bool
-          ansible.builtin.file:
-            path: /workflows/local/dags/_managed
-            state: directory
-            mode: '0755'
 
         - name: Deploy scheduled Dagu triage recovery DAG when enabled
           when: dagu_effective_triage_enabled | default(dagu_triage_enabled | default(false)) | bool

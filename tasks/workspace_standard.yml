@@ -1,0 +1,55 @@
+---
+- name: Find workflows git common dir for local DAG excludes
+  ansible.builtin.command:
+    argv:
+      - git
+      - -C
+      - /workflows/local
+      - rev-parse
+      - --git-common-dir
+  register: workflows_git_common_dir
+  changed_when: false
+
+- name: Ignore managed and standard DAGs in /workflows/local
+  ansible.builtin.lineinfile:
+    path: "{{ workflows_git_common_dir.stdout | trim }}/info/exclude"
+    line: "{{ item }}"
+    create: true
+    mode: '0644'
+  loop:
+    - dags/_managed/
+    - dags/_standard/
+
+- name: Ensure the managed Dagu directory exists
+  ansible.builtin.file:
+    path: /workflows/local/dags/_managed
+    state: directory
+    mode: '0755'
+
+- name: Install the workspace-standard DAG
+  ansible.builtin.copy:
+    src: templates/workspace-standard.yml
+    dest: /workflows/local/dags/_managed/workspace-standard.yml
+    mode: '0644'
+
+# Dagu depends on the ansible-setup oneshot. During startup the oneshot has not
+# finished and s6-rc holds the transition lock, so read the active services
+# without taking that lock. During a live apply Dagu owns all sync runs.
+- name: Check whether the startup playbook has already completed
+  ansible.builtin.command:
+    argv:
+      - /command/s6-rc
+      - -a
+      - --no-lock
+      - list
+  register: workspace_active_services
+  changed_when: false
+  check_mode: false
+
+- name: Seed standard DAGs before Dagu starts
+  when: "'ansible-setup' not in workspace_active_services.stdout_lines"
+  ansible.builtin.command:
+    argv:
+      - /usr/local/bin/workspace-standard-sync
+    creates: /workflows/local/dags/_standard/.commit
+  environment: "{{ automation_git_env | combine({'BAO_ADDR': lookup('env', 'BAO_ADDR'), 'PATH': lookup('env', 'PATH')}) }}"

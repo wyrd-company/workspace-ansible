@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Used by the managed DAG and by Ansible before Dagu starts.
+set -eu
+
+repo=${WORKSPACE_STANDARD_REPO:-/repos/workflows.git}
+export GIT_TERMINAL_PROMPT=0
+
+fetch_failed=0
+if ! timeout 60s git -C "$repo" fetch --no-tags --no-write-fetch-head origin main; then
+    echo "workspace-standard: could not fetch origin/main; using the cached ref" >&2
+    fetch_failed=1
+fi
+
+commit=$(git -C "$repo" rev-parse --verify 'refs/remotes/origin/main^{commit}') || exit 1
+helper=$(mktemp) || exit 1
+trap 'rm -f -- "$helper"' EXIT
+trap 'exit 1' HUP INT TERM
+
+git -C "$repo" show "$commit:bin/workspace-standard" >"$helper" || exit 1
+python3 "$helper" sync "$commit" || exit 1
+exit "$fetch_failed"
