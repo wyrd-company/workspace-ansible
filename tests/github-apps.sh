@@ -32,6 +32,8 @@ for src, dest in templates.items():
         "src": root + "/templates/" + src, "dest": tmp + "/out/" + dest}})
 tasks.append({"name": "record the automation env", "ansible.builtin.copy": {
     "content": "{{ automation_git_env | to_nice_json }}", "dest": tmp + "/out/automation-env.json"}})
+tasks.append({"name": "record the organisations in the effective map", "ansible.builtin.copy": {
+    "content": "{{ github_apps.keys() | list | to_json }}", "dest": tmp + "/out/github-apps-keys.json"}})
 out = [{"name": "github-apps", "hosts": "localhost", "connection": "local", "gather_facts": False,
         "vars_files": [root + "/" + f for f in play["vars_files"]], "vars": play["vars"], "tasks": tasks}]
 body = yaml.safe_dump(out, width=1000, sort_keys=False).replace("/etc/workspace/config.yml", tmp + "/etc/config.yml")
@@ -93,6 +95,8 @@ github_apps:
 EOF
 config forkorg
 run
+# fork/vars.yml replaces the whole map: Wyrd's entry is gone, not merged with the fork's
+[ "$(cat "$tmp/out/github-apps-keys.json")" = '["forkorg"]' ] || fail "fork: map holds $(cat "$tmp/out/github-apps-keys.json")"
 [ "$(claude_login)" = 'forkorg-claude[bot]' ] || fail "fork: managed settings GH_LOGIN is '$(claude_login)'"
 # Wyrd's identities: its App logins, App keys and automation user id. (The wyrd-company plugin marketplace in
 # managed-settings.json is not an identity.)
