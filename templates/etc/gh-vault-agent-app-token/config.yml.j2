@@ -1,0 +1,17 @@
+# The GitHub Apps of organisation {{ org }}: github_apps.{{ org }} in workspace-ansible (vars/github_apps.yml, or
+# fork/vars.yml in a fork; docs/github-apps.md). Rendered by workspace-ansible: change the map, not this file.
+# The gh-vault-agent-app-token extension reads it through ~/.config/gh-vault-agent-app-token/config.yml, a link to
+# here (workspace-dotfiles). A harness without a login here stops with an error; it never falls back.
+{% set markers = {'claude': 'CLAUDECODE', 'codex': 'CODEX_THREAD_ID', 'cursor': 'CURSOR_AGENT',
+                  'pi': 'PI_CODING_AGENT', 'copilot': 'COPILOT_CLI', 'antigravity': 'ANTIGRAVITY_AGENT',
+                  'grok': 'GROK_AGENT'} %}
+harnesses:
+{% for harness, login in github_app.harnesses | default({}) | dictsort %}
+  {{ '%-30s' | format(harness ~ ': ' ~ login) }}  # {{ markers[harness] | default('unknown harness') }}
+{% endfor %}
+
+apps:
+{% for login, app in github_app.apps.items() %}
+  {{ login }}:
+    {{ app | to_nice_yaml(indent=2) | trim | indent(4) }}
+{% endfor %}

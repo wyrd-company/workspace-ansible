@@ -1,0 +1,43 @@
+# The GitHub Apps each organisation's workspaces act as, keyed by organisation (docs/github-apps.md).
+# The play uses only the entry for `org` in /etc/workspace/config.yml. A fork never edits this file: it
+# sets its own organisation's entry in fork/vars.yml, which replaces this whole map (docs/fork-overlay.md).
+#
+# harnesses:  harness name -> the App login its agents act as. The names are the gh-vault-agent-app-token
+#             extension's: claude, codex, cursor, pi, copilot, antigravity, grok.
+# automation: the App login that automation (this playbook, Dagu, `git automation`) acts and commits as, and
+#             its numeric GitHub user id, which GitHub puts in its noreply commit email.
+# apps:       App login -> the extension's App settings: app_id, and transit_key or another signer.
+github_apps:
+  wyrd-company:
+    harnesses:
+      antigravity: wyrd-gemini[bot]
+      claude: wyrd-claude[bot]
+      codex: wyrd-codex[bot]
+      grok: wyrd-grok[bot]
+      pi: wyrd-pi[bot]
+    automation:
+      login: wyrd-automation[bot]
+      user_id: 350608332
+    apps:
+      wyrd-automation[bot]:
+        app_id: 5551515
+        transit_key: gh-app-wyrd-automation
+      wyrd-claude[bot]:
+        app_id: 5573846
+        transit_key: gh-app-wyrd-claude
+      wyrd-codex[bot]:
+        app_id: 5573885
+        transit_key: gh-app-wyrd-codex
+      wyrd-gemini[bot]:
+        app_id: 5849531
+        transit_key: gh-app-wyrd-gemini
+      wyrd-pi[bot]:
+        app_id: 5573912
+        transit_key: gh-app-wyrd-pi
+      wyrd-grok[bot]:
+        app_id: 5573930
+        transit_key: gh-app-wyrd-grok
+
+# The harnesses workspaces run, whatever the organisation. The play warns about each one the selected entry has
+# no App for: that harness's `gh` calls then stop with an error, and never fall back to another identity.
+github_app_harnesses: [antigravity, claude, codex, grok, pi]
