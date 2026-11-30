@@ -1,3 +1,9 @@
+{#- GH_LOGIN: the Claude App of this organisation (github_app.harnesses.claude, docs/github-apps.md). The gh token
+    extension prefers GH_LOGIN to the CLAUDECODE marker, and Claude Code passes this env to every process it
+    starts, so it replaces a login the session inherited (automation's, say) and reaches stdio MCP servers, which
+    may not get CLAUDECODE. Without a Claude App it is a value no App has: the gh shim still mints, and the
+    extension stops with "no app configured for '...'", naming the harness and organisation. Leaving it unset
+    would let an inherited login through, or let an MCP server's gh run unauthenticated. -#}
 {
     "apiKeyHelper": "bao kv get -field=api_key kv/xolotl/keys/{{xolotl_key}}",
     "autoMemoryEnabled": false,
@@ -9,7 +15,8 @@
     "env": {
         "ANTHROPIC_BASE_URL": "{{ xolotl_url }}",
         "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY": "1",
-        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+        "GH_LOGIN": {{ github_app.harnesses.claude | default('no GitHub App for harness claude in organisation ' ~ org) | to_json }}
     },
     "extraKnownMarketplaces": {
         "wyrd-company": {

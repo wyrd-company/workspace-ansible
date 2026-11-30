@@ -53,6 +53,8 @@ run() {
     [ "${1:-}" = fails ] || { cat "$tmp/log"; fail "playbook failed"; }
   fi
 }
+# The GH_LOGIN Claude Code's managed settings give every process it starts, stdio MCP servers included
+claude_login() { "$py" -c 'import json, sys; print(json.load(open(sys.argv[1]))["env"]["GH_LOGIN"])' "$tmp/out/managed-settings.json"; }
 yq() { "$py" -c 'import json, sys, yaml; print(json.dumps(yaml.safe_load(open(sys.argv[1]))[sys.argv[2]], sort_keys=True))' "$@"; }
 
 # 1. Upstream, org wyrd-company: Wyrd's entry, the identities workspaces have used so far
@@ -67,8 +69,7 @@ grep -q 'wyrd-claude\[bot\]' "$tmp/out/gh-config.yml" || fail "wyrd: claude App 
 grep -q '"GIT_AUTHOR_EMAIL": "350608332+wyrd-automation\[bot\]@users.noreply.github.com"' "$tmp/out/automation-env.json" \
   || fail "wyrd: automation email differs"
 grep -q '"GH_LOGIN": "wyrd-automation\[bot\]"' "$tmp/out/automation-env.json" || fail "wyrd: automation login differs"
-python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); assert "GH_LOGIN" not in s["env"], s["env"]' \
-  "$tmp/out/managed-settings.json" || fail "wyrd: managed-settings.json still sets GH_LOGIN"
+[ "$(claude_login)" = 'wyrd-claude[bot]' ] || fail "wyrd: managed settings GH_LOGIN is '$(claude_login)'"
 ! grep -q 'No GitHub App for the' "$tmp/log" || fail "wyrd: unexpected missing-harness warning"
 
 # 2. A fork: its own organisation's entry in fork/vars.yml, without a grok App
@@ -92,6 +93,7 @@ github_apps:
 EOF
 config forkorg
 run
+[ "$(claude_login)" = 'forkorg-claude[bot]' ] || fail "fork: managed settings GH_LOGIN is '$(claude_login)'"
 # Wyrd's identities: its App logins, App keys and automation user id. (The wyrd-company plugin marketplace in
 # managed-settings.json is not an identity.)
 ! grep -rnE 'wyrd-[a-z]+\[bot\]|gh-app-wyrd|350608332' "$tmp/out" || fail "fork: a Wyrd identity is in the rendered output"
@@ -125,5 +127,28 @@ github_apps:
 EOF
 run fails
 grep -q "harnesses.claude is 'forkorg-claude\[bot\]', which has no entry" "$tmp/log" || { cat "$tmp/log"; fail "unknown App: no clear error"; }
+
+# 5. A fork without a Claude App: managed settings name a login no App has, so Claude's gh calls stop with an
+# error naming the harness and organisation, instead of going unauthenticated or using an inherited login
+cat >"$tmp/play/fork/vars.yml" <<'EOF'
+github_apps:
+  forkorg:
+    harnesses:
+      codex: forkorg-codex[bot]
+    automation:
+      login: forkorg-automation[bot]
+      user_id: 1
+    apps:
+      forkorg-automation[bot]:
+        app_id: 1
+        transit_key: k
+      forkorg-codex[bot]:
+        app_id: 2
+        transit_key: k2
+EOF
+run
+[ "$(claude_login)" = 'no GitHub App for harness claude in organisation forkorg' ] \
+  || fail "no Claude App: managed settings GH_LOGIN is '$(claude_login)'"
+grep -q "No GitHub App for the 'claude' harness in organisation 'forkorg'" "$tmp/log" || fail "no Claude App: no warning"
 
 echo ok

@@ -32,9 +32,16 @@ extension accepts for an App, such as `signer: azure-key-vault` or static `insta
 | From the entry | Rendered to | Read by |
 | --- | --- | --- |
 | `harnesses`, `apps` | `/etc/gh-vault-agent-app-token/config.yml` | The extension, through `~/.config/gh-vault-agent-app-token/config.yml`, a link workspace-dotfiles makes. The dotfiles also render each harness's "Your `gh` identity is ..." instruction from it. |
+| `harnesses.claude` | `GH_LOGIN` in `/etc/claude-code/managed-settings.json` | Every process Claude Code starts. |
 | `automation` | `automation_git_env` in `container.yml` | This playbook's git and gh calls, Dagu (`/etc/dagu/base.yml`) and `/usr/local/bin/git-automation`: `GH_LOGIN` and the commit name and email. |
 
-The extension takes the App from the harness marker, so Claude Code's managed settings set no `GH_LOGIN`.
+The extension picks the App from `GH_LOGIN` before the harness markers. Claude Code's managed settings set
+`GH_LOGIN` to the Claude App, so it reaches stdio MCP servers, which may not get the `CLAUDECODE` marker, and
+replaces a login the session inherited, such as automation's. With no Claude App in the entry, they set it to
+`no GitHub App for harness claude in organisation <org>`, which no App has: Claude's `gh` calls stop with the
+extension's `no app configured for '...'`, instead of using an inherited login or running unauthenticated.
+`tests/claude-mcp-env.sh` checks with the installed Claude Code that a stdio MCP server gets the deployed
+`GH_LOGIN`, over an inherited one too.
 
 ## Checks
 
@@ -45,8 +52,8 @@ The extension takes the App from the harness marker, so Claude Code's managed se
   under `apps`: the play stops, naming the key.
 - A harness in `github_app_harnesses` (the harnesses workspaces run) with no App in the entry: the play
   warns, naming the harness and the organisation, and goes on. That harness's `gh` calls then stop with the
-  extension's error (`... no login is mapped for harness '<name>'`), and its instructions say there is no App
-  for it in the organisation. A fork that has not set up an App for a harness upstream added gets this.
+  extension's error (`... no login is mapped for harness '<name>'`; for Claude, `no app configured for '...'`,
+  above), and its instructions say there is no App for it in the organisation. A fork that has not set up an App for a harness upstream added gets this.
 
 ## On a fork
 
