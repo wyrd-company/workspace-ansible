@@ -31,4 +31,27 @@ for r in workspace-ansible workspace-dotfiles skills workflows; do
   grep -q "subject: github.wyrd-company.$r.push.none" "$tmp/forks.yml" || fail "forks: no subject for $r"
   grep -q "\"FORK\": \"boblangley/$r\"" "$tmp/forks.yml" || fail "forks: no FORK for $r"
 done
+# The new consumer shares the fork's own workflows push stream and REF/SHA
+# transform with the checkout updater, while leaving upstream fork-sync intact.
+python3 - "$tmp"/{none,same,empty,forks}.yml <<'PYTHON'
+import json
+import subprocess
+import sys
+
+for path in sys.argv[1:]:
+    workflows = json.loads(subprocess.check_output([
+        "yq", "-o=json", '.subjects[] | select(.name == "ws-workflows")', path,
+    ]))
+    assert workflows["subject"] == "github.boblangley.workflows.push.none", path
+    assert workflows["transform"]["payload"] == '{"REF": payload.ref, "SHA": payload.after}', path
+    destinations = {destination["name"]: destination["command"] for destination in workflows["destinations"]}
+    assert destinations["dagu"]["argv"][-1] == "/workflows/main/sub-dags/workspace-update-workflows.yml", path
+    assert destinations["workspace-standard"] == {
+        "argv": [
+            "/usr/local/bin/dagu", "enqueue", "--config", "/etc/dagu/config.yml",
+            "--params-stdin", "/workflows/local/dags/_managed/workspace-standard.yml",
+        ],
+        "timeout": "20s",
+    }, path
+PYTHON
 echo ok

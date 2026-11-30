@@ -92,5 +92,6 @@ enqueues `fork-sync` (workflows repository, `sub-dags/fork-sync.yml`), which bri
 `tests/trowel-upstream.sh` renders the Trowel template with and without `upstream_org` and
 validates each result with `trowel -validate`. `tests/fork-overlay.sh` runs the overlay
 tasks of `container.yml` against a throwaway `fork/` folder and a temporary destination.
-Both need `ansible` and `trowel`, change nothing outside a temporary directory and do not run the
-playbook.
+Both need `ansible` and `trowel`. The Trowel test uses `yq` to check that the
+workflows relay enqueues the standard workflow sync. Both tests write only to a
+temporary directory.

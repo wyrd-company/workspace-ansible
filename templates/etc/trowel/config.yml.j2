@@ -63,6 +63,18 @@ subjects:
             - /workflows/main/sub-dags/{{relay.dag}}.yml
           # An enqueue takes well under a second; below backoff[0], see above
           timeout: 20s
+{% if relay.name == 'workflows' %}
+      - name: workspace-standard
+        command:
+          argv:
+            - /usr/local/bin/dagu
+            - enqueue
+            - --config
+            - /etc/dagu/config.yml
+            - --params-stdin
+            - /workflows/local/dags/_managed/workspace-standard.yml
+          timeout: 20s
+{% endif %}
 {% if upstream_org | length > 0 and upstream_org != org %}
   - name: {{workspace}}-{{relay.name}}-upstream
     subject: github.{{upstream_org}}.{{relay.repo}}.push.none
