@@ -5,13 +5,32 @@ set -eu
 repo=${WORKSPACE_STANDARD_REPO:-/repos/workflows.git}
 export GIT_TERMINAL_PROMPT=0
 
+pushed_sha=${WORKSPACE_STANDARD_PUSHED_SHA:-}
+
+fetch_main() {
+    timeout --kill-after=1s "$1" git -C "$repo" fetch --no-tags --no-write-fetch-head origin main
+}
+
+# Allow both attempts and the pause within the one-minute fetch budget.
 fetch_failed=0
-if ! timeout 60s git -C "$repo" fetch --no-tags --no-write-fetch-head origin main; then
-    echo "workspace-standard: could not fetch origin/main; using the cached ref" >&2
-    fetch_failed=1
+if ! fetch_main 28s; then
+    sleep 1
+    if ! fetch_main 29s; then
+        fetch_failed=1
+    fi
 fi
 
 commit=$(git -C "$repo" rev-parse --verify 'refs/remotes/origin/main^{commit}') || exit 1
+if [ "$fetch_failed" -ne 0 ]; then
+    if [[ "$pushed_sha" =~ ^([[:xdigit:]]{40}|[[:xdigit:]]{64})$ ]] &&
+        git -C "$repo" merge-base --is-ancestor "$pushed_sha" "$commit" 2>/dev/null; then
+        echo "workspace-standard: origin/main already contains pushed commit $pushed_sha"
+        fetch_failed=0
+    else
+        echo "workspace-standard: could not fetch origin/main; using the cached ref" >&2
+    fi
+fi
+
 helper=$(mktemp) || exit 1
 trap 'rm -f -- "$helper"' EXIT
 trap 'exit 1' HUP INT TERM

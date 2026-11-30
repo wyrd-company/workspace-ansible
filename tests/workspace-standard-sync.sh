@@ -27,6 +27,12 @@ bash "$script"
 installed="$WORKSPACE_STANDARD_DAGS/_standard"
 test "$(cat "$installed/.commit")" = "$(git -C "$remote" rev-parse main)"
 test -s "$installed/standard-fixture.yml"
+first=$(cat "$installed/.commit")
+git -C "$remote" -c user.name=Fixture -c user.email=fixture@example.invalid \
+  commit --quiet --allow-empty -m 'Advance main'
+bash "$script"
+latest=$(git -C "$remote" rev-parse main)
+test "$(cat "$installed/.commit")" = "$latest"
 cp -a "$installed" "$tmp/expected"
 
 # A failed fetch must still sync from the cached ref and fail for notification.
@@ -38,3 +44,17 @@ test "$rc" -eq 1
 grep -Fq 'could not fetch origin/main; using the cached ref' "$tmp/sync.log"
 diff -r "$tmp/expected" "$installed"
 echo 'ok - failed fetch restored the cached copy and returned 1'
+
+# When Git already has the pushed revision or a descendant, sync succeeds
+# despite two fetch failures. An unknown pushed revision still reports failure.
+for pushed in "$latest" "$first"; do
+  WORKSPACE_STANDARD_PUSHED_SHA=$pushed bash "$script" >"$tmp/sync.log" 2>&1
+  grep -Fq "origin/main already contains pushed commit $pushed" "$tmp/sync.log"
+  diff -r "$tmp/expected" "$installed"
+done
+rc=0
+WORKSPACE_STANDARD_PUSHED_SHA=1111111111111111111111111111111111111111 \
+  bash "$script" >"$tmp/sync.log" 2>&1 || rc=$?
+test "$rc" -eq 1
+diff -r "$tmp/expected" "$installed"
+echo 'ok - cached main covers an equal or older pushed SHA and rejects an unknown SHA'

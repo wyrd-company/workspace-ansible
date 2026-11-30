@@ -1,4 +1,6 @@
 # Managed by workspace-ansible; edits are overwritten by ansible-sync.
+# To run by hand on Dagu 2.27, enqueue the full path:
+# dagu enqueue --config /etc/dagu/config.yml /workflows/local/dags/_managed/workspace-standard.yml
 description: Install standard Dagu workflows from workflows main
 schedule: "*/5 * * * *"
 catchup_window: ""
@@ -7,7 +9,7 @@ timeout_sec: 120
 
 params:
   - REF: refs/heads/main
-  # The shared Trowel relay also sends SHA. Sync always reads the current main.
+  # The pushed SHA lets sync recognize a ref already advanced by another fetch.
   - SHA: ""
 
 steps:
@@ -16,6 +18,8 @@ steps:
     preconditions:
       - condition: "${REF}"
         expected: "refs/heads/main"
+    env:
+      - WORKSPACE_STANDARD_PUSHED_SHA: ${SHA}
     run: /usr/local/bin/workspace-standard-sync
 
 handler_on:
