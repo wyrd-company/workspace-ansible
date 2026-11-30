@@ -52,4 +52,14 @@
     argv:
       - /usr/local/bin/workspace-standard-sync
     creates: /workflows/local/dags/_standard/.commit
+  register: workspace_standard_seed
+  failed_when: false
   environment: "{{ automation_git_env | combine({'BAO_ADDR': lookup('env', 'BAO_ADDR'), 'PATH': lookup('env', 'PATH')}) }}"
+
+- name: Warn if the standard DAG seed failed
+  when: (workspace_standard_seed.rc | default(0)) != 0
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: workspace-standard seed failed (exit {{ workspace_standard_seed.rc }}).
+      Dagu will retry on its next scheduled run.
+      {{ workspace_standard_seed.stderr | default(workspace_standard_seed.msg | default('')) | trim }}
