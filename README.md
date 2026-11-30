@@ -56,6 +56,11 @@ consume every event. A failed resolve or send fails the delivery, and Trowel
 retries it. Run `DECK_WAKE_T3_DRY_RUN=1 deck-wake-t3 < activity.json` to see the
 sends without making them.
 
+The GitHub Apps that agents and automation act as come from one map keyed by organisation,
+`github_apps` in `vars/github_apps.yml`; the playbook renders the entry for `org` to
+`/etc/gh-vault-agent-app-token/config.yml` and the automation identity. See
+[GitHub Apps](docs/github-apps.md).
+
 See [Approval watcher](docs/approval-watcher.md) to configure or test the
 `t3c-approvals` service.
 

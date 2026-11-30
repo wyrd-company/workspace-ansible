@@ -6,7 +6,9 @@ repositories under `upstream_org` (see the standard in
 reserves three paths for a fork's own changes. Upstream never commits under `fork/`, so a fork
 that commits there never conflicts when it syncs `main`.
 
-All of `fork/` is optional. Without it, the playbook behaves as it does for upstream.
+All of `fork/` is optional, with one exception: a fork in an organisation upstream's GitHub App
+map has no entry for sets its own in `fork/vars.yml` ([GitHub Apps](#github-apps)); without one the
+play stops at the start. Otherwise, without `fork/`, the playbook behaves as it does for upstream.
 
 | Path | Combines with upstream | Used by |
 | --- | --- | --- |
@@ -27,6 +29,43 @@ templates, upstream's and the fork's, see it.
 # fork/vars.yml
 dotfiles_repo: git@github.com:boblangley/workspace-dotfiles.git
 ```
+
+### GitHub Apps
+
+The GitHub Apps a workspace acts as are in `github_apps`, keyed by organisation, and the play uses
+only the entry for `org` ([GitHub Apps](github-apps.md)). A fork sets its own organisation's entry
+in `fork/vars.yml`:
+
+```yaml
+# fork/vars.yml
+github_apps:
+  boblangley:
+    harnesses:
+      claude: boblangley-claude[bot]
+      codex: boblangley-codex[bot]
+    automation:
+      login: boblangley-automation[bot]
+      user_id: 123456789
+    apps:
+      boblangley-automation[bot]:
+        app_id: 1000001
+        transit_key: gh-app-boblangley-automation
+      boblangley-claude[bot]:
+        app_id: 1000002
+        transit_key: gh-app-boblangley-claude
+      boblangley-codex[bot]:
+        app_id: 1000003
+        transit_key: gh-app-boblangley-codex
+```
+
+`fork/vars.yml` replaces top-level variables, so this replaces upstream's whole map, Wyrd's entry
+included. That is what a fork wants: Wyrd's Apps are not installed in its organisation, and the play
+would never select them anyway. Upstream's changes to `vars/github_apps.yml`, such as a new App or a
+removed one, sync without conflicts and do not change the fork's Apps.
+
+When upstream adds a harness to `github_app_harnesses` and the fork has no App for it, the play
+warns, naming the harness and organisation, and that harness's `gh` calls stop with an error. They
+never use another organisation's App. Add the App to the fork's entry to clear it.
 
 ## `fork/templates/etc/**.j2`
 
@@ -90,7 +129,8 @@ enqueues `fork-sync` (workflows repository, `sub-dags/fork-sync.yml`), which bri
 ## Tests
 
 `tests/trowel-upstream.sh` renders the Trowel template with and without `upstream_org` and
-validates each result with `trowel -validate`. `tests/fork-overlay.sh` runs the overlay
+validates each result with `trowel -validate`. `tests/github-apps.sh` renders the files that use
+the GitHub App map for upstream's entry and a fork's, and checks the failures. `tests/fork-overlay.sh` runs the overlay
 tasks of `container.yml` against a throwaway `fork/` folder and a temporary destination.
 Both need `ansible` and `trowel`, change nothing outside a temporary directory and do not run the
 playbook.

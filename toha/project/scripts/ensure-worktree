@@ -13,7 +13,7 @@ set -euo pipefail
 # (it may hold the template's .gitkeep). A worktree that already exists is left
 # alone.
 #
-# Fetch, commit, and push go through `git automation` (wyrd-automation[bot] over
+# Fetch, commit, and push go through `git automation` (the automation App, over
 # HTTPS): plain git over SSH is refused outside `git <handle>`.
 ensure_worktree() {
     local usage="Usage: ${FUNCNAME[0]} <bare> <project> <path>"

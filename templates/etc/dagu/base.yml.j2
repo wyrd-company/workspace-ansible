@@ -104,13 +104,14 @@ catchup_window: "6h"
 env:
   - HOST_PATH: ${PATH}
   # ~/.local/bin goes before the host PATH so bare `gh` is the dotfiles gh
-  # shim, which mints wyrd-automation[bot] tokens; the shim finds the system
+  # shim, which mints the automation App's tokens; the shim finds the system
   # gh itself by skipping its own entry.
   - PATH: /workflows/main/bin:/workflows/local/bin:/home/vscode/.local/bin:${HOST_PATH}
   # The identity the gh wrapper mints app tokens for. Nothing in a workflow
   # runs under an agent harness, so the wrapper cannot infer one.
   # Rendered from automation_git_env in container.yml, which also sets git's
-  # HTTPS credential helper and the commit identity for wyrd-automation[bot].
+  # HTTPS credential helper and the commit identity for the organisation's
+  # automation App (github_apps in vars/github_apps.yml).
 {% for name, value in automation_git_env.items() %}
   - {{ name }}: "{{ value }}"
 {% endfor %}

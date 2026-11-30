@@ -1,5 +1,6 @@
 #!/bin/sh
-# git automation <git args...>: run git as wyrd-automation[bot], over HTTPS.
+# git automation <git args...>: run git as the organisation's automation App (github_app.automation
+# in container.yml, from vars/github_apps.yml), over HTTPS.
 # Rendered by workspace-ansible from automation_git_env in container.yml, the same
 # settings the playbook and Dagu use. For infrastructure commits, such as a new orphan
 # branch; humans and agents commit through `git <handle>`.

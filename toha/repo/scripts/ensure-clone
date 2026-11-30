@@ -10,7 +10,7 @@ set -euo pipefail
 # Not a bare clone named .git: toha writes its record into a target's Git
 # repository, and fails on one with no working tree.
 #
-# Clone and fetch go through `git automation` (wyrd-automation[bot] over HTTPS):
+# Clone and fetch go through `git automation` (the automation App, over HTTPS):
 # plain git over SSH is refused outside `git <handle>`. <url> stays the SSH URL,
 # which is what humans and agents use through `git <handle>`.
 ensure_clone() {
