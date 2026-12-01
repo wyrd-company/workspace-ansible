@@ -27,7 +27,7 @@ templates, upstream's and the fork's, see it.
 
 ```yaml
 # fork/vars.yml
-dotfiles_repo: git@github.com:boblangley/workspace-dotfiles.git
+dotfiles_repo: git@github.com:example-org/workspace-dotfiles.git
 ```
 
 ### GitHub Apps
@@ -39,23 +39,23 @@ in `fork/vars.yml`:
 ```yaml
 # fork/vars.yml
 github_apps:
-  boblangley:
+  example-org:
     harnesses:
-      claude: boblangley-claude[bot]
-      codex: boblangley-codex[bot]
+      claude: example-org-claude[bot]
+      codex: example-org-codex[bot]
     automation:
-      login: boblangley-automation[bot]
+      login: example-org-automation[bot]
       user_id: 123456789
     apps:
-      boblangley-automation[bot]:
+      example-org-automation[bot]:
         app_id: 1000001
-        transit_key: gh-app-boblangley-automation
-      boblangley-claude[bot]:
+        transit_key: gh-app-example-org-automation
+      example-org-claude[bot]:
         app_id: 1000002
-        transit_key: gh-app-boblangley-claude
-      boblangley-codex[bot]:
+        transit_key: gh-app-example-org-claude
+      example-org-codex[bot]:
         app_id: 1000003
-        transit_key: gh-app-boblangley-codex
+        transit_key: gh-app-example-org-codex
 ```
 
 `fork/vars.yml` replaces top-level variables, so this replaces upstream's whole map, Wyrd's entry
