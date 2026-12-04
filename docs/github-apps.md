@@ -7,12 +7,12 @@ Which Apps those are depends on the organisation the workspace runs in, so they 
 ```yaml
 github_apps:
   wyrd-company:
-    harnesses:          # harness name -> the App login its agents act as
+    harnesses:  # harness name -> the App login its agents act as
       claude: wyrd-claude[bot]
-    automation:         # the App automation acts and commits as
+    automation:  # the App automation acts and commits as
       login: wyrd-automation[bot]
       user_id: 350608332  # its GitHub user id, for the noreply commit email
-    apps:               # App login -> the extension's settings for it
+    apps:  # App login -> the extension's settings for it
       wyrd-claude[bot]:
         app_id: 5573846
         transit_key: gh-app-wyrd-claude
