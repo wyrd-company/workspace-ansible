@@ -173,6 +173,28 @@
                  else (((dagu_service_bind_check.stdout | default('') | trim) | length > 0)
                        or ((dagu_triage_auth_vault_path | default('')) | length > 0)) }}
 
+        - name: Record effective Xolotl forward proxy settings
+          ansible.builtin.set_fact:
+            xolotl_forward_proxy_effective_upstream: >-
+              {%- set override = (xolotl_forward_proxy_upstream | default('', true) | string | trim) -%}
+              {%- if override | length > 0 -%}
+                {{ override }}
+              {%- else -%}
+                {%- set base = (xolotl_url | default('', true) | string | trim) -%}
+                {%- set host = (base | ansible.builtin.urlsplit('hostname')) if (base | length > 0) else '' -%}
+                {%- if host -%}
+                  {%- set fmt_host = ('[' ~ host ~ ']') if (':' in host and not host.startswith('[')) else host -%}
+                  https://{{ fmt_host }}:{{ (xolotl_forward_proxy_port | default(8318)) | int }}
+                {%- endif -%}
+              {%- endif -%}
+
+        - name: Record whether Xolotl forward proxy is enabled
+          ansible.builtin.set_fact:
+            xolotl_forward_proxy_effective_enabled: >-
+              {{ ((xolotl_forward_proxy_enabled | bool) if (xolotl_forward_proxy_enabled is defined)
+                  else ((xolotl_key | default('', true) | string | trim) | length > 0))
+                 and ((xolotl_forward_proxy_effective_upstream | default('', true) | string | trim) | length > 0) }}
+
         - name: Render and deploy templates to /etc
           ansible.builtin.template:
             src: "{{ item.value }}"
@@ -403,6 +425,9 @@
               - update-ca-certificates
           register: ca_certificates
           changed_when: "'0 added, 0 removed' not in ca_certificates.stdout"
+
+        - name: Configure the Xolotl forward proxy bridge and T3 Code policy
+          ansible.builtin.import_tasks: tasks/xolotl-forward-proxy.yml
 
     - name: Apply system-wide configurations as vscode
       become: true
