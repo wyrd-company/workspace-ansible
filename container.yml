@@ -191,8 +191,8 @@
         - name: Record whether Xolotl forward proxy is enabled
           ansible.builtin.set_fact:
             xolotl_forward_proxy_effective_enabled: >-
-              {{ ((xolotl_forward_proxy_enabled | bool) if (xolotl_forward_proxy_enabled is defined)
-                  else ((xolotl_key | default('', true) | string | trim) | length > 0))
+              {{ (xolotl_forward_proxy_enabled | default(true) | bool)
+                 and ((xolotl_key | default('', true) | string | trim) | length > 0)
                  and ((xolotl_forward_proxy_effective_upstream | default('', true) | string | trim) | length > 0) }}
 
         - name: Render and deploy templates to /etc

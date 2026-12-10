@@ -125,9 +125,7 @@ async def fetch_key(command: list[str], timeout: float) -> str:
         await proc.wait()
         raise RuntimeError("key command timed out") from None
     if proc.returncode != 0:
-        err = stderr.decode("utf-8", errors="replace").strip().splitlines()
-        detail = err[0][:200] if err else f"exit {proc.returncode}"
-        raise RuntimeError(f"key command failed: {detail}")
+        raise RuntimeError(f"key command failed with exit {proc.returncode}")
     key = stdout.decode("utf-8", errors="strict").rstrip("\r\n")
     if not key or "\r" in key or "\n" in key or "\x00" in key:
         raise RuntimeError("key command returned an empty or malformed key")

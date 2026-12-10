@@ -66,45 +66,53 @@
   changed_when: "'stopped' in (xolotl_forward_proxy_stopped.stdout | default(''))"
 
 # Validate /etc/t3code/policy.json with the installed T3 Code CLI before restarting t3code-server,
-# because T3 Code refuses to start on an invalid policy.
+# because T3 Code refuses to start on an invalid policy. Only a successful `t3 policy check` permits
+# the restart below.
 - name: Validate T3 Code managed policy when t3 CLI supports policy check
   ansible.builtin.shell:
     cmd: |
       set -eu
-      policy="/etc/t3code/policy.json"
+      policy="{{ t3code_policy_path | default('/etc/t3code/policy.json') }}"
       [ -f "$policy" ] || exit 0
-      t3_bin=""
-      if [ -x /usr/local/lib/t3code-server/t3code-runtime ]; then
-        t3_bin="$(HOME=/home/vscode /usr/local/lib/t3code-server/t3code-runtime selected-entry 2>/dev/null || true)"
-      fi
-      if [ -z "$t3_bin" ] || [ ! -x "$t3_bin" ]; then
-        t3_bin="$(command -v t3 2>/dev/null || true)"
+      t3_bin="{{ t3code_cli_path | default('') }}"
+      if [ -z "$t3_bin" ]; then
+        if [ -x /usr/local/lib/t3code-server/t3code-runtime ]; then
+          t3_bin="$(HOME=/home/vscode /usr/local/lib/t3code-server/t3code-runtime selected-entry 2>/dev/null || true)"
+        fi
+        if [ -z "$t3_bin" ] || [ ! -x "$t3_bin" ]; then
+          t3_bin="$(command -v t3 2>/dev/null || true)"
+        fi
       fi
       [ -n "$t3_bin" ] && [ -x "$t3_bin" ] || exit 0
       if env -u SUDO_USER HOME=/home/vscode "$t3_bin" policy --help >/dev/null 2>&1; then
-        env -u SUDO_USER HOME=/home/vscode "$t3_bin" policy check "$policy"
+        env -u SUDO_USER HOME=/home/vscode "$t3_bin" policy check "$policy" >/dev/null
+        echo validated
       fi
+  register: t3code_policy_validation
   changed_when: false
   when: >-
     rendered_templates.results | selectattr('changed') | map(attribute='dest')
-    | select('equalto', '/etc/t3code/policy.json') | list | length > 0
+    | select('equalto', (t3code_policy_path | default('/etc/t3code/policy.json'))) | list | length > 0
 
 # T3 Code reads /etc/t3code/policy.json only at startup and automatically restarts active agent
 # threads when restarted. At container boot t3code-server waits for ansible-setup, so only restart
-# when the service is already supervised and up.
+# when the service is already supervised and up and policy validation succeeded.
 - name: Restart t3code-server when its managed policy changed
   ansible.builtin.shell:
     cmd: |
       set -eu
-      if [ -x /command/s6-svok ] && /command/s6-svok /run/service/t3code-server 2>/dev/null; then
-        t3_up="$(/command/s6-svstat -o up /run/service/t3code-server)"
+      s6_bin="{{ s6_command_dir | default('/command') }}"
+      svc="{{ t3code_service_dir | default('/run/service/t3code-server') }}"
+      if [ -x "$s6_bin/s6-svok" ] && "$s6_bin/s6-svok" "$svc" 2>/dev/null; then
+        t3_up="$("$s6_bin/s6-svstat" -o up "$svc")"
         if [ "$t3_up" = "true" ]; then
-          /command/s6-svc -r /run/service/t3code-server
+          "$s6_bin/s6-svc" -r "$svc"
           echo restarted
         fi
       fi
   register: t3code_restarted
   changed_when: "'restarted' in (t3code_restarted.stdout | default(''))"
   when: >-
-    rendered_templates.results | selectattr('changed') | map(attribute='dest')
-    | select('equalto', '/etc/t3code/policy.json') | list | length > 0
+    (t3code_policy_validation.stdout | default('') | trim) == 'validated'
+    and (rendered_templates.results | selectattr('changed') | map(attribute='dest')
+         | select('equalto', (t3code_policy_path | default('/etc/t3code/policy.json'))) | list | length > 0)

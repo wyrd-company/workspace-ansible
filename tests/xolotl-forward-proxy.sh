@@ -65,11 +65,11 @@ if [ -n "$t3_bin" ] && [ -x "$t3_bin" ] && env -u SUDO_USER HOME=/home/vscode "$
     || fail "t3 policy check rejected enabled policy"
 fi
 
-# 1b. Disabled when xolotl_key is empty
-printf 'workspace: ws\norg: wyrd-company\nxolotl_url: https://xolotl.internal\nxolotl_key: ""\n' > "$tmp/etc/config.yml"
+# 1b. Disabled when xolotl_key is empty (even if xolotl_forward_proxy_enabled is explicitly true)
+printf 'workspace: ws\norg: wyrd-company\nxolotl_url: https://xolotl.internal\nxolotl_key: ""\nxolotl_forward_proxy_enabled: true\n' > "$tmp/etc/config.yml"
 run_play
 jq -e '.schemaVersion == 1 and .organization == "wyrd-company" and (.limits | not)' \
-  "$tmp/out/etc/t3code/policy.json" >/dev/null || fail "empty key policy.json: $(cat "$tmp/out/etc/t3code/policy.json")"
+  "$tmp/out/etc/t3code/policy.json" >/dev/null || fail "empty key with explicit enabled=true policy.json: $(cat "$tmp/out/etc/t3code/policy.json")"
 if [ -n "$t3_bin" ] && [ -x "$t3_bin" ] && env -u SUDO_USER HOME=/home/vscode "$t3_bin" policy --help >/dev/null 2>&1; then
   env -u SUDO_USER HOME=/home/vscode "$t3_bin" policy check "$tmp/out/etc/t3code/policy.json" >/dev/null \
     || fail "t3 policy check rejected disabled policy"
@@ -138,13 +138,15 @@ key_state.write_text("0")
 key_script = tmp / "fake-key"
 key_script.write_text(
     "#!/usr/bin/env python3\n"
-    "import fcntl\n"
+    "import fcntl, sys\n"
     "from pathlib import Path\n"
     f"p = Path({str(key_state)!r})\n"
     "with open(str(p) + '.lock', 'w') as lf:\n"
     "    fcntl.flock(lf, fcntl.LOCK_EX)\n"
     "    mode = p.read_text().strip()\n"
-    "    if mode == 'fail': raise SystemExit(1)\n"
+    "    if mode == 'fail':\n"
+    "        sys.stderr.write('secret-on-stderr-do-not-log\\n')\n"
+    "        raise SystemExit(1)\n"
     "    if mode == 'empty': raise SystemExit(0)\n"
     "    n = int(mode) + 1\n"
     "    p.write_text(str(n))\n"
@@ -299,9 +301,10 @@ async def run_tests():
             assert resp.startswith(b"HTTP/1.1 502 "), f"expected 502 on key {mode}: {resp!r}"
         key_state.write_text("10")
 
-        # Verify no secret was ever written to stderr logs
+        # Verify no secret (stdout or stderr from helper) was ever written to stderr logs
         logs = bridge_log.read_text(encoding="utf-8", errors="replace")
         assert "super-secret-key" not in logs, f"secret leaked into logs: {logs}"
+        assert "secret-on-stderr-do-not-log" not in logs, f"helper stderr leaked into logs: {logs}"
     finally:
         proc.terminate()
         await proc.wait()
@@ -346,5 +349,86 @@ async def run_tests():
 asyncio.run(run_tests())
 print("ok: bridge framing, auth rotation, TLS verification, error mapping and secret redaction")
 PY
+
+# 3. Validate policy-check gating of t3code-server restart in tasks/xolotl-forward-proxy.yml
+mkdir -p "$tmp/fake-s6" "$tmp/fake-t3"
+cat > "$tmp/fake-s6/s6-svok" <<'SH'
+#!/bin/sh
+exit 0
+SH
+cat > "$tmp/fake-s6/s6-svstat" <<'SH'
+#!/bin/sh
+echo true
+SH
+cat > "$tmp/fake-s6/s6-svc" <<SH
+#!/bin/sh
+printf '%s\n' "\$*" >> "$tmp/s6-svc.calls"
+SH
+cat > "$tmp/fake-t3/t3-no-policy" <<'SH'
+#!/bin/sh
+exit 1
+SH
+cat > "$tmp/fake-t3/t3-invalid" <<'SH'
+#!/bin/sh
+if [ "$1" = "policy" ] && [ "$2" = "--help" ]; then exit 0; fi
+exit 1
+SH
+cat > "$tmp/fake-t3/t3-valid" <<'SH'
+#!/bin/sh
+if [ "$1" = "policy" ] && [ "$2" = "--help" ]; then exit 0; fi
+if [ "$1" = "policy" ] && [ "$2" = "check" ]; then exit 0; fi
+exit 1
+SH
+chmod +x "$tmp/fake-s6/"* "$tmp/fake-t3/"*
+printf '{"schemaVersion":1,"organization":"wyrd-company"}\n' > "$tmp/policy.json"
+
+"$(head -1 "$(command -v ansible-playbook)" | sed 's/^#! *//')" -I - "$root/tasks/xolotl-forward-proxy.yml" "$tmp" <<'PY'
+import sys, yaml
+src, tmp = sys.argv[1:]
+tasks = yaml.safe_load(open(src))
+picked = [t for t in tasks if t["name"] in (
+    "Validate T3 Code managed policy when t3 CLI supports policy check",
+    "Restart t3code-server when its managed policy changed",
+)]
+play = [{
+    "name": "policy-restart-guard",
+    "hosts": "localhost",
+    "connection": "local",
+    "gather_facts": False,
+    "vars": {
+        "t3code_policy_path": tmp + "/policy.json",
+        "s6_command_dir": tmp + "/fake-s6",
+        "t3code_service_dir": tmp + "/fake-svc",
+        "rendered_templates": {"results": [{"changed": True, "dest": tmp + "/policy.json"}]},
+    },
+    "tasks": picked,
+}]
+open(tmp + "/guard-play.yml", "w").write(yaml.safe_dump(play))
+PY
+
+run_guard() {
+  : > "$tmp/s6-svc.calls"
+  ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_INVENTORY_UNPARSED_WARNING=False \
+    ansible-playbook "$tmp/guard-play.yml" -e "t3code_cli_path=$1" >"$tmp/guard.log" 2>&1
+}
+
+# Missing checker -> succeeds without restarting
+run_guard "$tmp/fake-t3/missing" || { cat "$tmp/guard.log"; fail "missing checker failed"; }
+[ ! -s "$tmp/s6-svc.calls" ] || fail "restarted without checker: $(cat "$tmp/s6-svc.calls")"
+
+# CLI without policy subcommand -> succeeds without restarting
+run_guard "$tmp/fake-t3/t3-no-policy" || { cat "$tmp/guard.log"; fail "no-policy checker failed"; }
+[ ! -s "$tmp/s6-svc.calls" ] || fail "restarted without policy check support: $(cat "$tmp/s6-svc.calls")"
+
+# Invalid policy -> fails validation and does not restart
+if run_guard "$tmp/fake-t3/t3-invalid"; then
+  fail "invalid policy unexpectedly passed"
+fi
+[ ! -s "$tmp/s6-svc.calls" ] || fail "restarted after failed policy check: $(cat "$tmp/s6-svc.calls")"
+
+# Valid policy -> passes and restarts once
+run_guard "$tmp/fake-t3/t3-valid" || { cat "$tmp/guard.log"; fail "valid policy failed"; }
+[ "$(wc -l < "$tmp/s6-svc.calls")" -eq 1 ] || fail "expected 1 restart call, got: $(cat "$tmp/s6-svc.calls")"
+echo "ok: policy validation gates t3code-server restart"
 
 echo PASS
