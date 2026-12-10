@@ -183,7 +183,15 @@
                 {%- set base = (xolotl_url | default('', true) | string | trim) -%}
                 {%- set host = (base | ansible.builtin.urlsplit('hostname')) if (base | length > 0) else '' -%}
                 {%- if host -%}
-                  {%- set fmt_host = ('[' ~ host ~ ']') if (':' in host and not host.startswith('[')) else host -%}
+                  {%- if ':' in host -%}
+                    {%- set fmt_host = ('[' ~ host ~ ']') if not host.startswith('[') else host -%}
+                  {%- elif '.' in host and not (host is match('^[0-9.]+$')) -%}
+                    {%- set parts = host.split('.', 1) -%}
+                    {%- set label = parts[0] if parts[0].endswith('-proxy') else (parts[0] ~ '-proxy') -%}
+                    {%- set fmt_host = label ~ '.' ~ parts[1] -%}
+                  {%- else -%}
+                    {%- set fmt_host = host -%}
+                  {%- endif -%}
                   https://{{ fmt_host }}:{{ (xolotl_forward_proxy_port | default(8318)) | int }}
                 {%- endif -%}
               {%- endif -%}

@@ -47,10 +47,10 @@ run_play() {
     ansible-playbook "$tmp/play/play.yml" >"$tmp/ansible.log" 2>&1 || { cat "$tmp/ansible.log"; fail "playbook failed"; }
 }
 
-# 1a. Default enabled case (derived from xolotl_url)
+# 1a. Default enabled case (derived overlay alias from xolotl_url)
 printf 'workspace: ws\norg: wyrd-company\nxolotl_url: https://xolotl.internal\nxolotl_key: devcontainer/ws\n' > "$tmp/etc/config.yml"
 run_play
-jq -e '.listen_host == "127.0.0.1" and .listen_port == 18318 and .upstream == "https://xolotl.internal:8318" and .key_command == ["/usr/local/bin/xolotl-api-key"] and .upstream_user == "agy"' \
+jq -e '.listen_host == "127.0.0.1" and .listen_port == 18318 and .upstream == "https://xolotl-proxy.internal:8318" and .key_command == ["/usr/local/bin/xolotl-api-key"] and .upstream_user == "agy"' \
   "$tmp/out/etc/xolotl-forward-proxy/config.json" >/dev/null || fail "default config.json: $(cat "$tmp/out/etc/xolotl-forward-proxy/config.json")"
 jq -e '.schemaVersion == 1 and .organization == "wyrd-company" and .limits.providers.instances.antigravity.locked == true and (.limits.providers.instances.antigravity.environment | map(select(.name == "HTTPS_PROXY" and .value == "http://127.0.0.1:18318")) | length) == 1 and (.limits.providers.instances.antigravity.environment | map(select(.name == "NO_PROXY" and .value == "localhost,127.0.0.1,::1,.internal,.local")) | length) == 1' \
   "$tmp/out/etc/t3code/policy.json" >/dev/null || fail "default policy.json: $(cat "$tmp/out/etc/t3code/policy.json")"
