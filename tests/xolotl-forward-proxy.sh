@@ -75,13 +75,28 @@ if [ -n "$t3_bin" ] && [ -x "$t3_bin" ] && env -u SUDO_USER HOME=/home/vscode "$
     || fail "t3 policy check rejected disabled policy"
 fi
 
-# 1c. Explicit upstream override, custom org, and IPv6/custom port derivation
+# 1c. Explicit upstream override, custom org, and IPv6/IPv4/single-label/already-proxy derivation
 printf 'workspace: ws\norg: acme\nt3code_policy_organization: Acme Corp\nxolotl_url: https://[fd00::1]:8443\nxolotl_key: k\nxolotl_forward_proxy_port: 9443\n' > "$tmp/etc/config.yml"
 run_play
 jq -e '.upstream == "https://[fd00::1]:9443"' "$tmp/out/etc/xolotl-forward-proxy/config.json" >/dev/null \
   || fail "ipv6 derived upstream: $(cat "$tmp/out/etc/xolotl-forward-proxy/config.json")"
 jq -e '.organization == "Acme Corp"' "$tmp/out/etc/t3code/policy.json" >/dev/null \
   || fail "custom organization: $(cat "$tmp/out/etc/t3code/policy.json")"
+
+printf 'workspace: ws\norg: acme\nxolotl_url: https://127.0.0.1:8317\nxolotl_key: k\n' > "$tmp/etc/config.yml"
+run_play
+jq -e '.upstream == "https://127.0.0.1:8318"' "$tmp/out/etc/xolotl-forward-proxy/config.json" >/dev/null \
+  || fail "ipv4 derived upstream: $(cat "$tmp/out/etc/xolotl-forward-proxy/config.json")"
+
+printf 'workspace: ws\norg: acme\nxolotl_url: https://xolotl:8317\nxolotl_key: k\n' > "$tmp/etc/config.yml"
+run_play
+jq -e '.upstream == "https://xolotl:8318"' "$tmp/out/etc/xolotl-forward-proxy/config.json" >/dev/null \
+  || fail "single-label derived upstream: $(cat "$tmp/out/etc/xolotl-forward-proxy/config.json")"
+
+printf 'workspace: ws\norg: acme\nxolotl_url: https://xolotl-proxy.internal\nxolotl_key: k\n' > "$tmp/etc/config.yml"
+run_play
+jq -e '.upstream == "https://xolotl-proxy.internal:8318"' "$tmp/out/etc/xolotl-forward-proxy/config.json" >/dev/null \
+  || fail "already-proxy derived upstream: $(cat "$tmp/out/etc/xolotl-forward-proxy/config.json")"
 
 # 1d. Fork vars override and fork template replacement
 mkdir -p "$tmp/play/fork/templates/etc/t3code"
