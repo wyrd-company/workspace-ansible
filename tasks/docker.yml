@@ -11,16 +11,18 @@
 - name: Record whether Docker-in-Docker daemon configuration applies
   ansible.builtin.set_fact:
     docker_in_docker_effective_enabled: >-
-      {{ ((docker | string | trim) == 'docker-in-docker')
-         if (docker is defined and (docker | string | trim | length > 0))
+      {%- set mode = workspace_docker_mode | default('', true) | string | trim -%}
+      {{ (mode == 'docker-in-docker')
+         if (mode | length > 0)
          else (docker_in_docker_s6_rc.stat.isdir | default(false)) }}
     docker_daemon_effective_config_path: "{{ docker_daemon_config_path | default('/etc/docker/daemon.json') }}"
+    docker_daemon_effective_template: >-
+      {{ (etc_templates | default({})).get('docker/daemon.json.j2', 'templates/docker-daemon.json.j2') }}
 
 - name: Ensure the Docker daemon configuration directory exists
   when: >-
     (docker_in_docker_effective_enabled | bool)
     and (docker_daemon_managed | default(true) | bool)
-    and ('docker/daemon.json.j2' not in (etc_templates | default({})))
   ansible.builtin.file:
     path: "{{ docker_daemon_effective_config_path | dirname }}"
     state: directory
@@ -32,9 +34,8 @@
   when: >-
     (docker_in_docker_effective_enabled | bool)
     and (docker_daemon_managed | default(true) | bool)
-    and ('docker/daemon.json.j2' not in (etc_templates | default({})))
   ansible.builtin.template:
-    src: templates/docker-daemon.json.j2
+    src: "{{ docker_daemon_effective_template }}"
     dest: "{{ docker_daemon_effective_config_path }}"
     owner: root
     group: root
@@ -63,7 +64,4 @@
   changed_when: "'reloaded' in (dockerd_reloaded.stdout | default(''))"
   when: >-
     (docker_in_docker_effective_enabled | bool)
-    and ((docker_daemon_json.changed | default(false))
-         or (((rendered_templates.results | default([])) | selectattr('changed')
-              | map(attribute='dest') | select('equalto', docker_daemon_effective_config_path)
-              | list | length) > 0))
+    and (docker_daemon_json.changed | default(false))
