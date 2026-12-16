@@ -437,6 +437,9 @@
         - name: Configure the Xolotl forward proxy bridge and T3 Code policy
           ansible.builtin.import_tasks: tasks/xolotl-forward-proxy.yml
 
+        - name: Configure Docker-in-Docker daemon settings
+          ansible.builtin.import_tasks: tasks/docker.yml
+
     - name: Apply system-wide configurations as vscode
       become: true
       become_user: vscode
