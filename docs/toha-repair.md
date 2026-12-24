@@ -10,6 +10,40 @@ The generated ignore rules exclude nested clones and worktrees while keeping the
 
 The `project` template also adds a `.mnemonic` exception to `memory/.gitignore`, so shared memories can be tracked even when a user's global ignore file excludes `.mnemonic/`. Reapplying the template repairs existing memory worktrees without replacing their ignore rules. Mnemonic's own exclusions inside `.mnemonic/` continue to apply.
 
-To repair only an existing memory worktree, run `/usr/local/share/toha/project/scripts/ensure-memory-gitignore memory` from the project folder. Toha's `--update` and `--baseline` modes run hooks in a temporary checkout, so they do not repair the separate memory repository in place.
+To repair only an existing memory worktree, run this from the project folder. Updates and baselines render in a temporary checkout, where the provisioning hooks skip the memory, tasks, repo and T3 Code setup.
 
-For a folder made before these templates, start with a dry run of the installed `project` or `repo` template. For a scripted dry run, write an `--answers` file using the interview questions in the corresponding template definition ([project](../toha/project/template.yml) or [repo](../toha/repo/template.yml)). Installed templates have no versioned revision. Review every reported conflict against the existing file before a reapply with `--force`, which overwrites those files. Read hook output as well as the apply result. Check the resulting `.toha.json` and, for a project, the memory ignore exception. A second apply with the same answers should leave the result unchanged.
+```sh
+template_dir=$(toha templates list --system --json | jq -er '.[] | select(.name == "project") | .path')
+"$template_dir/scripts/ensure-memory-gitignore" memory
+```
+
+## Migrate existing folders
+
+Run `ansible-sync` to upgrade Toha to at least 0.6.0 and install the versioned templates. Work from a clean project Git checkout and review the old answers in its `.toha.json` before starting. A baseline asks the interview questions again. Use the same project remote, repository owner and fork choice where applicable.
+
+Preview and run the baseline once for each project and repo folder. For example, where `my-project` is a project and `my-repo` is one of its repo folders:
+
+```sh
+toha apply project my-project --baseline --dry-run
+toha apply project my-project --baseline
+# Review and commit the project baseline before baselining its repo folders.
+toha apply repo my-project/my-repo --baseline --dry-run
+toha apply repo my-project/my-repo --baseline
+```
+
+The baseline merges from an empty base. If it reports conflicts in a file such as a customized `AGENTS.md`, save your edits before proceeding. Bring the conflicting file to the template's rendered contents, commit it, and rerun the baseline. Then restore and commit the local edits you want to keep, such as project instructions and repository listings. Review and commit the staged files and `.toha.json` after each baseline. Repo folder applications share their project's record. Older entries for `/usr/local/share/toha/project` or `/usr/local/share/toha/repo` can remain in that record. The template names now select the Git-backed entries.
+
+For a scripted run, use `--answers FILE` with the formal name from `toha templates list --system` and the interview answers from the [project](../toha/project/template.yml) or [repo](../toha/repo/template.yml) template.
+
+## Preview updates
+
+```sh
+toha apply project my-project --update --dry-run
+toha apply repo my-project/my-repo --update --dry-run
+```
+
+The preview compares the recorded template revision with the installed revision and shows the changes Toha would merge into your committed files. Toha preserves local whole-file edits when it can merge them. `Already current.` means the update has no changes to apply. Review the preview before running the update without `--dry-run`. See the [Toha update guide](https://wyrd.foo/docs/toha/updating-projects).
+
+## Publish template revisions
+
+Bump the affected template's `version` in the same commit whenever you change any file under `toha/project/` or `toha/repo/`, including scripts and rendered files. Use a full semantic version and reserve each version for one set of template contents. The playbook installs from its committed Git revision and retains installed revisions under `/usr/local/share/toha/template-revisions` so Toha can recreate the merge base on later runs.
