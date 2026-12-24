@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Toha renders updates and baselines in a checkout without Git metadata.
+if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    exit 0
+fi
+
 # Usage: ensure-clone <url> <bare> <branch>
 #
 # Make the current directory a repo folder: a bare clone of <url> in <bare> and a
