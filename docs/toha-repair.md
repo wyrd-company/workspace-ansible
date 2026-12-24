@@ -19,21 +19,34 @@ template_dir=$(toha templates list --system --json | jq -er '.[] | select(.name 
 
 ## Migrate existing folders
 
-Run `ansible-sync` to upgrade Toha to at least 0.6.0 and install the versioned templates. Work from a clean project Git checkout and review the old answers in its `.toha.json` before starting. A baseline asks the interview questions again. Use the same project remote, repository owner and fork choice where applicable.
+Run `ansible-sync` to upgrade Toha to at least 0.6.0 and install the versioned templates. The baseline writes a new `.toha.json` schema, so upgrade Toha for everyone who uses a shared project checkout before committing its baseline. Start with a clean project Git checkout and review the old answers in its `.toha.json`. A baseline asks the interview questions again. Use the original project remote, repository owner and fork choice where applicable.
 
-Preview and run the baseline once for each project and repo folder. For example, where `my-project` is a project and `my-repo` is one of its repo folders:
+From the directory containing `my-project`, preview and run its baseline:
 
 ```sh
 toha apply project my-project --baseline --dry-run
 toha apply project my-project --baseline
-# Review and commit the project baseline before baselining its repo folders.
+```
+
+Review and commit the project baseline first. The project's ignore rules normally hide the setup files of its repo folders from Git. Before baselining each repo folder, force-add only its existing setup files to the project repository and commit them. This gives Toha a tracked copy to merge against. Use the same step after creating a new repo folder so its later updates can merge. For example, for the `my-repo` folder:
+
+```sh
+git -C my-project add -f -- my-repo/.gitignore my-repo/AGENTS.md my-repo/worktrees/.gitignore my-repo/worktrees/AGENTS.md
+git -C my-project commit -m "Track my-repo template setup files"
 toha apply repo my-project/my-repo --baseline --dry-run
 toha apply repo my-project/my-repo --baseline
 ```
 
 The baseline merges from an empty base. If it reports conflicts in a file such as a customized `AGENTS.md`, save your edits before proceeding. Bring the conflicting file to the template's rendered contents, commit it, and rerun the baseline. Then restore and commit the local edits you want to keep, such as project instructions and repository listings. Review and commit the staged files and `.toha.json` after each baseline. Repo folder applications share their project's record. Older entries for `/usr/local/share/toha/project` or `/usr/local/share/toha/repo` can remain in that record. The template names now select the Git-backed entries.
 
-For a scripted run, use `--answers FILE` with the formal name from `toha templates list --system` and the interview answers from the [project](../toha/project/template.yml) or [repo](../toha/repo/template.yml) template.
+For a scripted run, still pass the short name, such as `toha apply repo my-project/my-repo --baseline --answers repo.json`. Put the formal name from `toha templates list --system` inside the answers file along with the interview answers from the [project](../toha/project/template.yml) or [repo](../toha/repo/template.yml) template:
+
+```json
+{
+  "template": "file:///workspace/.toha-template-history#toha/repo",
+  "answers": {"org": "example", "fork": false, "proceed": true}
+}
+```
 
 ## Preview updates
 
@@ -46,4 +59,4 @@ The preview compares the recorded template revision with the installed revision 
 
 ## Publish template revisions
 
-Bump the affected template's `version` in the same commit whenever you change any file under `toha/project/` or `toha/repo/`, including scripts and rendered files. Use a full semantic version and reserve each version for one set of template contents. The playbook installs from its committed Git revision and retains installed revisions under `/usr/local/share/toha/template-revisions` so Toha can recreate the merge base on later runs.
+Bump the affected template's `version` in the same commit whenever you change any file under `toha/project/` or `toha/repo/`, including scripts and rendered files. Use a full semantic version and reserve each version for one set of template contents. The playbook installs from its committed Git revision and retains installed revisions in `/workspace/.toha-template-history` on the workspace mount so Toha can recreate the merge base after a container rebuild.

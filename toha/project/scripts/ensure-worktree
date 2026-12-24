@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Toha renders updates and baselines in a checkout without Git metadata.
-if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+# Toha 0.6 renders updates and baselines in a temporary .tmpXXXXXX checkout.
+tmp=$(realpath -m -- "${TMPDIR:-/tmp}")
+if [[ "$PWD/" == "$tmp"/.tmp??????/* ]] && ! git rev-parse --show-toplevel >/dev/null 2>&1; then
     exit 0
 fi
 

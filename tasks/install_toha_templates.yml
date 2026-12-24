@@ -4,8 +4,8 @@
 - name: Install the Git-backed system Toha templates
   vars:
     toha_data_dir: /usr/local/share/toha
-    _toha_history: "{{ toha_data_dir }}/template-revisions"
-    _toha_source: "file://{{ _toha_history }}"
+    toha_template_history_dir: /workspace/.toha-template-history
+    _toha_source: "file://{{ toha_template_history_dir }}"
     _toha_checkout: "{{ toha_data_dir }}/installed/{{ _toha_revision.stdout }}"
   block:
     - name: Read the playbook Git revision
@@ -29,33 +29,35 @@
         group: root
         mode: '0755'
 
-    - name: Initialize the Toha revision repository
-      ansible.builtin.command:
-        argv:
-          - git
-          - init
-          - --bare
-          - "{{ _toha_history }}"
-        creates: "{{ _toha_history }}/HEAD"
-
     # ansible-sync fetches a shallow checkout. Keep a ref for every installed
     # commit so a later sync or Git maintenance cannot discard its render base.
-    - name: Retain the playbook revision for future template updates
-      ansible.builtin.command:
-        argv:
-          - git
-          - -c
-          - "safe.directory={{ playbook_dir }}"
-          - -C
-          - "{{ _toha_history }}"
-          - fetch
-          - --no-tags
-          - --depth=1
-          - --update-shallow
-          - "{{ playbook_dir }}"
-          - "{{ _toha_revision.stdout }}:refs/heads/{{ _toha_revision.stdout }}"
-      register: _toha_fetch
-      changed_when: _toha_fetch.stderr is search('\[new (branch|ref)\]')
+    - name: Retain Toha revisions on the workspace mount
+      become: true
+      become_user: vscode
+      block:
+        - name: Initialize the Toha revision repository
+          ansible.builtin.command:
+            argv:
+              - git
+              - init
+              - --bare
+              - "{{ toha_template_history_dir }}"
+            creates: "{{ toha_template_history_dir }}/HEAD"
+
+        - name: Retain the playbook revision for future template updates
+          ansible.builtin.command:
+            argv:
+              - git
+              - -C
+              - "{{ toha_template_history_dir }}"
+              - fetch
+              - --no-tags
+              - --depth=1
+              - --update-shallow
+              - "{{ playbook_dir }}"
+              - "{{ _toha_revision.stdout }}:refs/heads/{{ _toha_revision.stdout }}"
+          register: _toha_fetch
+          changed_when: _toha_fetch.stderr is search('\[new (branch|ref)\]')
 
     - name: Create a scratch Toha user layer
       ansible.builtin.tempfile:
@@ -64,6 +66,8 @@
       register: _toha_scratch
       changed_when: false
 
+    # Install and approve from the playbook checkout. The workspace repository
+    # supplies historical merge bases to the workspace user.
     - name: Install and approve templates in the scratch layer
       ansible.builtin.command:
         argv:
@@ -71,7 +75,7 @@
           - templates
           - add
           - --trust
-          - "{{ _toha_source }}@{{ _toha_revision.stdout }}#toha/{{ item }}"
+          - "file://{{ playbook_dir }}@{{ _toha_revision.stdout }}#toha/{{ item }}"
       environment:
         XDG_DATA_HOME: "{{ _toha_scratch.path }}"
         XDG_CONFIG_HOME: "{{ _toha_scratch.path }}"
