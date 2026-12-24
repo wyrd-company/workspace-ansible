@@ -37,7 +37,7 @@ toha apply repo my-project/my-repo --baseline --dry-run
 toha apply repo my-project/my-repo --baseline
 ```
 
-The baseline merges from an empty base. If it reports conflicts in a file such as a customized `AGENTS.md`, save your edits before proceeding. Bring the conflicting file to the template's rendered contents, commit it, and rerun the baseline. Then restore and commit the local edits you want to keep, such as project instructions and repository listings. Review and commit the staged files and `.toha.json` after each baseline. Repo folder applications share their project's record. Older entries for `/usr/local/share/toha/project` or `/usr/local/share/toha/repo` can remain in that record. The template names now select the Git-backed entries.
+The baseline merges from an empty base. If it reports conflicts in a file such as a customized `AGENTS.md`, save your edits before proceeding. From the project repository root, read the template's rendered contents with `git show :3:AGENTS.md` or `git show :3:my-repo/AGENTS.md`. Replace the conflicting file with those contents, commit it, and rerun the baseline. Then restore and commit the local edits you want to keep, such as project instructions and repository listings. Review and commit the staged files and `.toha.json` after each baseline. Repo folder applications share their project's record. Older entries for `/usr/local/share/toha/project` or `/usr/local/share/toha/repo` can remain in that record. The template names now select the Git-backed entries.
 
 For a scripted run, still pass the short name, such as `toha apply repo my-project/my-repo --baseline --answers repo.json`. Put the formal name from `toha templates list --system` inside the answers file along with the interview answers from the [project](../toha/project/template.yml) or [repo](../toha/repo/template.yml) template:
 
@@ -55,7 +55,7 @@ toha apply project my-project --update --dry-run
 toha apply repo my-project/my-repo --update --dry-run
 ```
 
-The preview compares the recorded template revision with the installed revision and shows the changes Toha would merge into your committed files. Toha preserves local whole-file edits when it can merge them. `Already current.` means the update has no changes to apply. Review the preview before running the update without `--dry-run`. See the [Toha update guide](https://wyrd.foo/docs/toha/updating-projects).
+The preview compares the recorded template revision with the installed revision and shows the changes Toha would merge into your committed files. Toha preserves local whole-file edits when it can merge them. A new playbook revision can change the recorded Git commit even when the rendered files stay the same. Review the preview before running the update without `--dry-run`. See the [Toha update guide](https://wyrd.foo/docs/toha/updating-projects).
 
 ## Publish template revisions
 
