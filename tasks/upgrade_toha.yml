@@ -10,8 +10,10 @@
 - name: Upgrade Toha for versioned templates
   when: _toha_version.stdout.split()[-1] is version('0.6.0', '<', version_type='semver')
   block:
+    # Another tap can fail even when Homebrew has refreshed the Toha formula.
     - name: Refresh Homebrew formulae
       ansible.builtin.command: brew update --quiet
+      failed_when: false
 
     - name: Upgrade the Toha formula
       ansible.builtin.command: brew upgrade wyrd-company/tools/toha
