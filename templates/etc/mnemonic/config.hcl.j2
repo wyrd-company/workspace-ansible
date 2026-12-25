@@ -25,9 +25,10 @@ secret {
 
 exec {
   env {
-    # mnemonic adds /v1/embeddings to EMBED_BASE_URL and keeps any path the URL already has, so the
-    # base is Xolotl's own URL and the provider goes in the model name: Xolotl routes vercel/<model>
-    # to its Vercel AI Gateway provider. The key's policy must allow it.
+    # mnemonic keeps any path in EMBED_BASE_URL and adds /v1/embeddings to it, without repeating a
+    # /v1 or /v1/embeddings the URL already ends in. So the base is Xolotl's own URL and the provider
+    # goes in the model name: Xolotl routes vercel/<model> to its Vercel AI Gateway provider. The
+    # key's policy must allow it.
     # After changing the model or dimensions, run mnemonic's `sync` tool with force: true.
     custom = [
       "VAULT_PATH=/home/vscode/mnemonic-vault",
