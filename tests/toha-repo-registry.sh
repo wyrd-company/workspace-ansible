@@ -82,7 +82,7 @@ SCRIPT
   answers="$tmp/answers.json"
   python3 -c 'import json, sys; print(json.dumps({"template": sys.argv[1], "answers": {"org": "wyrd-company", "fork": False, "proceed": True}}))' "$root/toha/repo" >"$answers"
 
-  # 1. Conflict must stop before ensure-clone runs.
+  # 1. Conflict must reach repo-registry check and stop before ensure-clone runs.
   project_conflict="$tmp/proj-conflict"
   mkdir -p "$project_conflict"
   git init -q "$project_conflict"
@@ -91,8 +91,9 @@ SCRIPT
     echo "FAIL: expected toha apply to fail on repo-registry conflict" >&2
     exit 1
   fi
-  if grep -q '^git-clone ' "$log"; then
-    echo "FAIL: ensure-clone ran despite repo-registry conflict" >&2
+  mapfile -t conflict_calls <"$log"
+  if [[ "${#conflict_calls[@]}" -ne 1 || "${conflict_calls[0]}" != "repo-registry check wyrd-company/demo --path ." ]]; then
+    echo "FAIL: expected exact conflict trace [repo-registry check wyrd-company/demo --path .], got: ${conflict_calls[*]:-<empty>}" >&2
     exit 1
   fi
 

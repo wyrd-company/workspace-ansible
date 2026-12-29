@@ -1,5 +1,5 @@
 name: repo
-version: 1.0.0
+version: 1.1.0
 description: Setup a repo clone in the product folder
 
 requires:
