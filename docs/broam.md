@@ -28,7 +28,7 @@ Nothing here stops a rebuild. When the package cannot be fetched or is incomplet
 
 ## Upgrading the hook
 
-`broam_hook_version` in `vars/broam.yml` is the only pin. It is empty until Broam is rolled out. Setting it is what starts the workspaces that have an address joining, at their next rebuild or `ansible-sync`, and emptying it takes the hook out of all of them. Once it is set, Renovate updates it through the `customManagers` rule in `renovate.json`. The dotfiles use whichever version is installed, and join again when it changes. The earlier hook file stays until the next rebuild, because open threads still run it.
+`broam_hook_version` in `vars/broam.yml` is the only pin. Every workspace that has an address installs that version and joins, at its next rebuild or `ansible-sync`. Setting it to `''` takes the hook out of all of them. Renovate updates it through the `customManagers` rule in `renovate.json`, which finds the version only when it has no quotes. The dotfiles use whichever version is installed, and join again when it changes. The earlier hook file stays until the next rebuild, because open threads still run it.
 
 To try a version that is not published, set `broam_hook_package` to a packed file or another URL, together with `broam_hook_version`, in `fork/vars.yml` on a branch.
 
