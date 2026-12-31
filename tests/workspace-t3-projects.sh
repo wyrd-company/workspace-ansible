@@ -45,11 +45,16 @@ SH
 cat >"$tmp/bin/t3" <<'SH'
 #!/bin/bash
 set -eu
-[[ $# == 5 && $1 == project && $2 == add && $4 == --title ]]
 root=$T3_PROJECT_TEST_ROOT
-printf '%s|%s\n' "$3" "$5" >>"$root/calls"
+printf '%s|%s\n' "${3:-}" "${5:-}" >>"$root/calls"
+[[ $# == 5 && $1 == project && $2 == add && $4 == --title ]]
 if [[ ! -e "$root/t3-ready" ]]; then
     echo 'T3 CLI called before the server started' >&2
+    exit 1
+fi
+if [[ "$3" == "$root/workflows/local" && ! -e "$root/workflows-failed" ]]; then
+    touch "$root/workflows-failed"
+    echo 'Temporary workflows registration error' >&2
     exit 1
 fi
 project="$root/state/${3##*/}"
@@ -157,10 +162,11 @@ wait_for grep -qsF "http://127.0.0.1:$T3CODE_PORT/" "$tmp/http-probes"
 touch "$tmp/t3-ready"
 wait_for project_pass_finished
 if grep -qsF 'T3 CLI called before the server started' "$tmp/s6.log"; then fail 'registration must wait for T3'; fi
+[[ -e "$tmp/workflows-failed" ]] || fail 'test did not exercise a registration failure while T3 was up'
 [[ $(cat "$tmp/state/workspace") == 'Study Room workspace' ]]
-[[ $(cat "$tmp/state/local") == 'Study Room workflows' ]]
+[[ $(cat "$tmp/state/local" 2>/dev/null) == 'Study Room workflows' ]] || fail 'workflows project still missing after registration retry'
 [[ $(cat "$tmp/state/skills") == 'Study Room skills' ]]
-echo 'ok: the boot service retries and registers all three projects when T3 Code comes up'
+echo 'ok: the boot service waits for T3 Code and retries a failed registration'
 
 printf 'Custom workflows title\n' >"$tmp/state/local"
 : >"$tmp/calls"
