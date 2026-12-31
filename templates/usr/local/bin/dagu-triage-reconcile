@@ -689,6 +689,7 @@ def reconcile(
 
 def ensure_t3_project(cfg: dict[str, Any]) -> tuple[bool, str]:
     project = str(cfg.get("t3_project") or "/workflows/local")
+    title = "workflows" if project == "/workflows/local" else "Workflows"
     helper = os.environ.get("DAGU_TRIAGE_ENSURE_PROJECT_BIN") or "/usr/local/bin/ensure-t3-project"
     if not os.path.isfile(helper):
         helper = "ensure-t3-project"
@@ -699,7 +700,7 @@ def ensure_t3_project(cfg: dict[str, Any]) -> tuple[bool, str]:
             env["WORKSPACE_NAME"] = ws
     try:
         proc = subprocess.run(
-            [helper, "--workspace", project, "Workflows"],
+            [helper, "--workspace", project, title],
             text=True,
             capture_output=True,
             env=env,

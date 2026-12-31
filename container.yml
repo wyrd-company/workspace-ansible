@@ -612,8 +612,10 @@
             path: /workflows/local/dags/_managed/dagu-triage-recover.yml
             state: absent
 
-        - name: Check whether local T3 Code server is reachable for triage project registration
-          when: dagu_effective_triage_enabled | default(dagu_triage_enabled | default(false)) | bool
+        - name: Register a custom Dagu triage project when T3 Code is reachable
+          when: >-
+            (dagu_effective_triage_enabled | default(dagu_triage_enabled | default(false)) | bool)
+            and (dagu_triage_project | default('/workflows/local')) != '/workflows/local'
           ansible.builtin.command:
             argv:
               - /usr/local/bin/ensure-t3-project
@@ -624,7 +626,9 @@
             PATH: "{{ container_path }}"
             WORKSPACE_NAME: "{{ name }}"
           register: triage_t3_project
-          changed_when: "'Already a T3 project' not in triage_t3_project.stdout and 'No t3 CLI' not in triage_t3_project.stdout"
+          changed_when: >-
+            triage_t3_project.rc == 0 and 'Already a T3 project' not in triage_t3_project.stdout
+            and 'No t3 CLI' not in triage_t3_project.stdout
           failed_when: false
 
         - name: Wait for restarted local Dagu server to become healthy
@@ -715,6 +719,10 @@
             toha_templates:
               - project
               - repo
+
+    - name: Configure standard workspace T3 projects
+      ansible.builtin.import_tasks: tasks/workspace-t3-projects.yml
+      become: true
 
     # The fork's tasks run last, when everything above is in place. They set their own become.
     - name: Find the fork's tasks

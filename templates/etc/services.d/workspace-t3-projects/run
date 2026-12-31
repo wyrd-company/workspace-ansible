@@ -1,0 +1,23 @@
+#!/bin/bash -p
+set -eu
+export PATH=/command:/usr/sbin:/usr/bin:/sbin:/bin
+exec /command/s6-setuidgid vscode /command/with-contenv /bin/bash -c '
+    export HOME=/home/vscode USER=vscode LOGNAME=vscode
+    # ensure-t3-project skips registration successfully when the CLI is missing.
+    command -v t3 >/dev/null || exit 1
+
+    status=0
+    register_project() {
+        if ! [ -d "$1" ] || ! timeout -k 2s 15s /usr/local/bin/ensure-t3-project --workspace "$1" "$2"; then
+            echo "Could not register T3 project for $1; will retry" >&2
+            status=1
+        fi
+    }
+
+    register_project /workspace workspace
+    register_project /workflows/local workflows
+    if [ -d /skills ]; then
+        register_project /skills skills
+    fi
+    exit "$status"
+'
