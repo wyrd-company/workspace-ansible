@@ -7,19 +7,29 @@ tmp=$(mktemp -d)
 service_name=workspace-t3-projects
 live_service="$tmp/run/service/$service_name"
 scan_pid=""
-cleanup() {
+http_pid=""
+stop_supervisor() {
     if [ -n "$scan_pid" ]; then
         /command/s6-svscanctl -t "$tmp/run/service" || true
         wait "$scan_pid" || true
+        scan_pid=""
+    fi
+}
+cleanup() {
+    stop_supervisor
+    if [ -n "$http_pid" ]; then
+        kill "$http_pid" 2>/dev/null || true
+        wait "$http_pid" || true
     fi
     rm -rf "$tmp"
 }
 trap cleanup EXIT
 fail() { echo "FAIL: $*" >&2; cat "$tmp/ansible.log" "$tmp/s6.log" 2>/dev/null >&2 || true; exit 1; }
 
-mkdir -p "$tmp"/{bin,toha-tmp,state,workspace,workflows/local,skills,usr/local/bin,run/service,etc/services.d}
+mkdir -p "$tmp"/{bin,toha-tmp,state,t3-home,workspace,workflows/local,skills,usr/local/bin,run/service,etc/services.d}
 mkdir -p "$tmp/play/templates/etc/services.d/$service_name"
 export T3_PROJECT_TEST_ROOT="$tmp" TMPDIR="$tmp/toha-tmp"
+export T3CODE_HOME="$tmp/t3-home" T3CODE_HOST=127.0.0.1
 cat >"$tmp/bin/s6-setuidgid" <<'SH'
 #!/bin/sh
 [ "$1" = vscode ] || exit 1
@@ -39,7 +49,7 @@ set -eu
 root=$T3_PROJECT_TEST_ROOT
 printf '%s|%s\n' "$3" "$5" >>"$root/calls"
 if [[ ! -e "$root/t3-ready" ]]; then
-    echo 'T3 Code is unavailable' >&2
+    echo 'T3 CLI called before the server started' >&2
     exit 1
 fi
 project="$root/state/${3##*/}"
@@ -48,6 +58,11 @@ if [[ -e $project ]]; then
     exit 1
 fi
 printf '%s\n' "$5" >"$project"
+SH
+cat >"$tmp/bin/curl" <<'SH'
+#!/bin/sh
+printf '%s\n' "$*" >>"$T3_PROJECT_TEST_ROOT/http-probes"
+exec /usr/bin/curl "$@"
 SH
 chmod 0755 "$tmp/bin/"*
 install -m 0755 "$root/templates/usr/local/bin/ensure-t3-project" "$tmp/usr/local/bin/"
@@ -84,7 +99,7 @@ play = [{'hosts': 'localhost', 'connection': 'local', 'gather_facts': False, 'ta
 PY
 
 sync_projects() {
-    ansible-playbook -i localhost, "$tmp/play/site.yml" -e dagu_triage_enabled=false >"$tmp/ansible.log" 2>&1 \
+    PATH="$tmp/bin:$PATH" ansible-playbook -i localhost, "$tmp/play/site.yml" -e dagu_triage_enabled=false >"$tmp/ansible.log" 2>&1 \
         || fail 'Ansible project setup failed'
 }
 
@@ -100,6 +115,32 @@ project_pass_finished() {
     [[ $(/command/s6-svstat -o up,wantedup "$live_service") == 'false false' ]]
 }
 
+# Reserve a disposable loopback port, but refuse connections until T3 is ready.
+python3 - "$tmp" >"$tmp/http.log" 2>&1 <<'PY' &
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+import sys
+import time
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+
+root = Path(sys.argv[1])
+with HTTPServer(('127.0.0.1', 0), Handler, bind_and_activate=False) as server:
+    server.server_bind()
+    (root / 'port').write_text(str(server.server_port))
+    while not (root / 't3-ready').exists():
+        time.sleep(0.05)
+    server.server_activate()
+    server.serve_forever()
+PY
+http_pid=$!
+wait_for test -s "$tmp/port"
+export T3CODE_PORT
+T3CODE_PORT=$(cat "$tmp/port")
+
 sync_projects
 [[ -x "$tmp/etc/services.d/$service_name/run" && -x "$tmp/etc/services.d/$service_name/finish" ]] || fail 'service files were not installed'
 [[ ! -e "$tmp/calls" ]] || fail 'image build tried to reach T3 Code'
@@ -111,9 +152,11 @@ mkdir -p "$tmp/run/s6/legacy-services"
 ln -s "$tmp/run/s6/legacy-services/$service_name" "$live_service"
 /command/s6-svscan "$tmp/run/service" >"$tmp/s6.log" 2>&1 &
 scan_pid=$!
-wait_for grep -qs 'T3 Code is unavailable' "$tmp/s6.log"
+wait_for grep -qsF "http://127.0.0.1:$T3CODE_PORT/" "$tmp/http-probes"
+[[ ! -e "$tmp/calls" ]] || fail 'startup called the T3 CLI while the server was down'
 touch "$tmp/t3-ready"
 wait_for project_pass_finished
+if grep -qsF 'T3 CLI called before the server started' "$tmp/s6.log"; then fail 'registration must wait for T3'; fi
 [[ $(cat "$tmp/state/workspace") == 'Study Room workspace' ]]
 [[ $(cat "$tmp/state/local") == 'Study Room workflows' ]]
 [[ $(cat "$tmp/state/skills") == 'Study Room skills' ]]
@@ -130,3 +173,20 @@ wait_for project_pass_finished
 [[ $(cat "$tmp/state/skills") == 'Study Room skills' ]]
 if grep -qF "$tmp/skills|" "$tmp/calls"; then fail 'registration attempted for a missing /skills'; fi
 echo 'ok: live sync reruns registration, keeps existing project titles, and skips a missing /skills'
+
+# Exercise the first live sync on a running supervisor without the new service.
+stop_supervisor
+rm "$live_service"
+rm -r "$tmp/run/s6/legacy-services/$service_name"
+mkdir "$tmp/skills"
+rm "$tmp/state/skills"
+mkdir "$T3CODE_HOME/userdata"
+printf '{"origin":"http://127.0.0.1:%s"}\n' "$T3CODE_PORT" >"$T3CODE_HOME/userdata/server-runtime.json"
+T3CODE_PORT=1 /command/s6-svscan "$tmp/run/service" >>"$tmp/s6.log" 2>&1 &
+scan_pid=$!
+wait_for test -p "$tmp/run/service/.s6-svscan/control"
+sync_projects
+wait_for test -s "$tmp/state/skills"
+wait_for project_pass_finished
+[[ $(cat "$tmp/state/skills") == 'Study Room skills' ]]
+echo 'ok: a first live sync starts the new service and uses the advertised T3 port'

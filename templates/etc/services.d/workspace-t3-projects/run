@@ -6,6 +6,13 @@ exec /command/s6-setuidgid vscode /command/with-contenv /bin/bash -c '
     # ensure-t3-project skips registration successfully when the CLI is missing.
     command -v t3 >/dev/null || exit 1
 
+    # The CLI can open the database itself while the server is down, blocking startup.
+    # Prefer the advertised server origin in workspaces with a custom port.
+    runtime="${T3CODE_HOME:-$HOME/.t3}/userdata/server-runtime.json"
+    origin=$(jq -er ".origin | strings | select(length > 0)" "$runtime" 2>/dev/null) ||
+        origin="http://127.0.0.1:${T3CODE_PORT:-3773}"
+    curl --fail --silent --noproxy "*" --max-time 2 --output /dev/null "$origin/" || exit 1
+
     status=0
     register_project() {
         if ! [ -d "$1" ] || ! timeout -k 2s 15s /usr/local/bin/ensure-t3-project --workspace "$1" "$2"; then

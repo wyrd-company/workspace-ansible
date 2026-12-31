@@ -48,7 +48,7 @@ dagu enqueue --config /etc/dagu/config.yml /workflows/local/dags/_managed/worksp
 
 Run `tests/workspace-standard-sync.sh` to check that a failed fetch still restores the cached copies and reports failure.
 
-The `workspace-t3-projects` s6 service registers `/workspace`, `/workflows/local`, and `/skills` (when present) as T3 Code projects with the workspace display name. It preserves existing project titles. The service retries after T3 errors, stops after a successful pass, and runs again on `ansible-sync`. It starts independently of Dagu failure triage. Run `tests/workspace-t3-projects.sh` to check deployment while T3 Code is unavailable, startup retry, and idempotent registration.
+The `workspace-t3-projects` s6 service registers `/workspace`, `/workflows/local`, and `/skills` (when present) as T3 Code projects with the workspace display name. It preserves existing project titles. The service waits for T3 Code to answer, retries on failure, and runs again on `ansible-sync`. It starts independently of Dagu failure triage. Run `tests/workspace-t3-projects.sh` to check deployment while T3 Code is unavailable, startup retry, and idempotent registration.
 
 ## Dagu failure triage
 
