@@ -3,7 +3,7 @@
 # package that the playbook installs.
 # Every workspace that has Broam's address installs this version and joins. Empty (''), it takes the hook out of all of them.
 # renovate: datasource=npm depName=@wyrd-company/broam-hook
-broam_hook_version: 0.1.0
+broam_hook_version: 0.2.0
 
 # The packed npm package, as a URL or as a file in the workspace.
 broam_hook_package: https://registry.npmjs.org/@wyrd-company/broam-hook/-/broam-hook-{{ broam_hook_version }}.tgz

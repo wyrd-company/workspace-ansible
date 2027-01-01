@@ -7,12 +7,6 @@
     {
       "matchDatasources": ["galaxy-collection"],
       "minimumReleaseAgeBehaviour": "timestamp-required"
-    },
-    {
-      "description": "Hold Broam's hook: each new version blocks open Claude threads that have background work. Remove this rule with the update to the version that fixes https://github.com/wyrd-company/broam/issues/141.",
-      "matchDatasources": ["npm"],
-      "matchPackageNames": ["@wyrd-company/broam-hook"],
-      "allowedVersions": "<=0.1.0"
     }
   ],
   "customManagers": [

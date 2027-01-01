@@ -36,7 +36,7 @@ To try a version that is not published, set `broam_hook_package` to a packed fil
 
 Empty the address and rebuild, or run `ansible-sync`. The playbook deletes the files that it installed. T3 Code's settings and Antigravity's hooks outlive a rebuild, and the dotfiles take Broam out of them, with a copy of the package's `remove` command that they kept when the workspace joined. So nothing has to be fetched for it.
 
-Two things are left for a person. Press **Remove** beside the workspace on Broam's **Budget** page. Then end Broam's sessions in T3 Code: `t3 auth session list` names them `Broam`, and `t3 auth session revoke <session-id>` ends one. Until then they stay until they expire.
+Two things are left for a person. Open the workspace on Broam's **Environments** page and press **Disconnect**. Then end Broam's sessions in T3 Code: `t3 auth session list` names them `Broam`, and `t3 auth session revoke <session-id>` ends one. Until then they stay until they expire.
 
 Broam that somebody set up by hand, in a workspace that never had the address, is left alone.
 
