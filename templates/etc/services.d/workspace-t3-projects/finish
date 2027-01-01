@@ -1,0 +1,6 @@
+#!/bin/sh
+# Exit 125 tells s6-supervise to leave the service down after a successful pass.
+if [ "$1" = 0 ]; then
+    exit 125
+fi
+exec /bin/sleep 3

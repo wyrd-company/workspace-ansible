@@ -1,0 +1,38 @@
+---
+# T3 Code starts after ansible-setup. Legacy s6 services can start on that same boot,
+# because s6-overlay discovers them after ansible-setup finishes.
+- name: Create the workspace T3 project service directory
+  ansible.builtin.file:
+    path: /etc/services.d/workspace-t3-projects
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Install the workspace T3 project service
+  ansible.builtin.copy:
+    src: "templates/etc/services.d/workspace-t3-projects/{{ item }}"
+    dest: "/etc/services.d/workspace-t3-projects/{{ item }}"
+    owner: root
+    group: root
+    mode: '0755'
+  loop:
+    - run
+    - finish
+
+- name: Supervise workspace T3 project registration on live sync
+  ansible.builtin.command:
+    argv:
+      - /usr/local/bin/s6-legacy-service
+      - workspace-t3-projects
+  register: workspace_t3_projects_supervise
+  changed_when: workspace_t3_projects_supervise.stdout | length > 0
+
+- name: Recheck standard T3 projects on subsequent live syncs
+  when: not workspace_t3_projects_supervise.changed
+  ansible.builtin.shell: |
+    service=/run/service/workspace-t3-projects
+    if [ -p "$service/supervise/control" ]; then
+      /command/s6-svc -u "$service"
+    fi
+  changed_when: false

@@ -234,7 +234,7 @@ maint1=$(DAGU_TRIAGE_ENSURE_PROJECT_BIN="$tmp/stubs/ensure-t3-project" \
 [ "$(jq -r '.bootstrapped' <<<"$maint1")" = "true" ] || fail "first-boot expected bootstrapped=true: $maint1"
 [ "$(jq -r '.scopesChecked' <<<"$maint1")" = "5" ] || fail "expected 5 scopes checked: $maint1"
 [ -f "$tmp/state1/provisioned.json" ] || fail "provisioned.json marker not created"
-grep -Fq "/workflows/local" "$tmp/ensure-project.log" || fail "ensure-t3-project not called on first-boot maintain"
+grep -Fxq -- "--workspace /workflows/local workflows" "$tmp/ensure-project.log" || fail "standard workflows project not requested on first-boot maintain"
 ch_id=$(jq -r '.channelId' <<<"$maint1")
 pass "first-boot --maintain registers project, reconciles 5 scopes, writes marker"
 
